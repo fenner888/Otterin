@@ -20,7 +20,7 @@ DevinX Connector is not an official Cognition component. It uses the supported D
 
 - Reuse the Otterin transparent otter and theme-aware wordmarks from `assets/brand` in the window header. Align the visible wordmark with the Connector subtitle, and use the otter silhouette as the adaptive menu-bar template image.
 - Keep a persistent connection status and native segmented navigation for **This Mac**, **Bot access**, and **Settings**. Pairing, iPhone permissions, and connection recovery stay on This Mac; updates and launch-at-login stay in Settings. An update indicator remains visible in navigation, and a new pairing request opens This Mac.
-- Use adaptive light/dark native surfaces, rounded cards, blue primary actions, and text of at least 14 points. Every page scrolls at the 520×700 minimum window size; keyboard and accessibility labels remain available. The QR code keeps its black-on-white quiet zone.
+- Use adaptive light/dark native surfaces, rounded cards, blue primary actions, and text of at least 14 points. Retain the existing 520×700 minimum content area (the native title bar adds to the outer height); every page scrolls at that size. Keyboard and accessibility labels remain available. The QR code keeps its black-on-white quiet zone.
 - Saved Bot grants lead with the display name (or **Connected Bot** for older grants), workspace name, allowed actions, and readable expiry. Identifiers are selectable under **Details**. Display names are not authorization credentials; grant scopes and revoke commands remain unchanged.
 - Bundle the existing artwork in the signed app and compare its hashes during artifact verification. This presentation change does not change pairing, secure storage, updater verification, startup, or mailbox authorization.
 

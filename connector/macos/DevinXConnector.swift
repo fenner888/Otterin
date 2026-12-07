@@ -1042,7 +1042,7 @@ private struct ConnectorView: View {
             }
             .id(selectedPage)
         }
-        .frame(minWidth: 520)
+        .frame(minWidth: 520, minHeight: 700)
         .font(.system(size: 14))
         .buttonStyle(.bordered)
         .controlSize(.large)
@@ -1346,8 +1346,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         let content = ConnectorView(model: model)
         let hostingController = NSHostingController(rootView: content)
-        // AppKit owns the window bounds; SwiftUI must not replace its minimum size.
-        hostingController.sizingOptions = []
         let window = NSWindow(contentViewController: hostingController)
         window.title = "Otterin Connector"
         window.titleVisibility = .hidden
