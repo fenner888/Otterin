@@ -37,6 +37,15 @@ const cloudMessageSchema = z.object({
   created_at: z.number().int(),
 });
 
+const cloudRepositorySchema = z.object({
+  provider_repository_id: z.string().min(1).max(2048),
+  git_connection_id: z.string().min(1).max(2048),
+  git_connection_host: z.string().min(1).max(2048).nullish(),
+  repo_name: z.string().min(1).max(2048),
+  repo_path: z.string().min(1).max(2048),
+  repo_full_name: z.string().min(1).max(2048).nullish(),
+});
+
 function pageSchema<T extends z.ZodTypeAny>(item: T) {
   return z.object({
     items: z.array(item),
@@ -47,8 +56,10 @@ function pageSchema<T extends z.ZodTypeAny>(item: T) {
 
 const sessionPageSchema = pageSchema(cloudSessionSchema);
 const messagePageSchema = pageSchema(cloudMessageSchema);
+const repositoryPageSchema = pageSchema(cloudRepositorySchema);
 
 export type CloudSession = z.infer<typeof cloudSessionSchema>;
+export type CloudRepository = z.infer<typeof cloudRepositorySchema>;
 
 function parseReply<T extends z.ZodType>(schema: T, data: unknown): z.output<T> {
   const result = schema.safeParse(data);
@@ -85,6 +96,17 @@ export async function listCloudMessages(id: string, after?: string, signal?: Abo
     messagePageSchema,
     await requestCloud(`${sessionPath(id)}/messages${pageQuery(after)}`, { signal }),
   );
+}
+
+export function cloudRepositoryIdentifier(repository: CloudRepository): string {
+  return (repository.repo_full_name ?? repository.repo_path).trim();
+}
+
+export async function listCloudRepositories(after?: string, signal?: AbortSignal) {
+  const query = after
+    ? `?first=100&load_indexing_status=false&after=${encodeURIComponent(cursorSchema.parse(after))}`
+    : '?first=100&load_indexing_status=false';
+  return parseReply(repositoryPageSchema, await requestCloud(`/repositories${query}`, { signal }));
 }
 
 export async function sendCloudHandoff(
