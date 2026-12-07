@@ -51,11 +51,12 @@ function auditFixture() {
   };
 }
 
-describe('npm audit gate Expo CLI exception', () => {
-  it('allows a reviewed tar advisory only in the Expo CLI toolchain', () => {
+describe('npm audit gate for the Expo CLI toolchain', () => {
+  it('rejects a formerly allowlisted tar advisory even when scoped to the Expo CLI', () => {
     const result = runGate();
-    expect(result.status).toBe(0);
-    expect(result.stderr).toContain('passed with the scoped Expo CLI tar build-time exception');
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('Dependency audit gate failed: unexpected high/critical advisory data');
+    expect(result.stderr).toContain('GHSA-7c32-79xj-j3jp');
   });
 
   it.each([
