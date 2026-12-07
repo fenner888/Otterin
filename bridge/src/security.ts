@@ -182,7 +182,7 @@ export function authorizeRequest(
   if (
     (envelope.method === 'session.prompt' || envelope.method === 'session.create') &&
     'autoApprove' in bodyResult.data &&
-    bodyResult.data.autoApprove !== undefined &&
+    bodyResult.data.autoApprove === true &&
     !device.permissions.includes('session:auto-approve:configure')
   ) {
     return notFound('authorization');
