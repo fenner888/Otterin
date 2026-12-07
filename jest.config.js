@@ -17,7 +17,7 @@ module.exports = {
     '^@components/(.*)$': '<rootDir>/src/components/$1',
   },
   transformIgnorePatterns: [
-    'node_modules/(?!((jest-)?react-native|@react-native(-community)?)|expo(nent)?|@expo(nent)?/.*|@expo-google-fonts/.*|react-navigation|@react-navigation/.*|@sentry/react-native|native-base|nativewind|@tanstack|zustand|zod|react-native-markdown-display|query-string/|decode-uri-component/|filter-obj/|split-on-first/)',
+    'node_modules/(?!((jest-)?react-native|@react-native(-community)?)|expo(nent)?|@expo(nent)?/.*|@expo-google-fonts/.*|react-navigation|@react-navigation/.*|@sentry/react-native|native-base|nativewind|@tanstack|zustand|zod|react-native-markdown-display)',
   ],
   setupFiles: ['<rootDir>/tests/setup.ts'],
 };
