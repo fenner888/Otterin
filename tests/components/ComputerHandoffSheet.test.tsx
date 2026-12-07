@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native';
 import React from 'react';
+import { AppState, Modal, type AppStateStatus } from 'react-native';
 
 import { frankie, listCloudSessions, sendCloudHandoff } from '@api/cloudSessions';
 import { ComputerHandoffSheet } from '@components/sessions/ComputerHandoffSheet';
@@ -43,10 +44,28 @@ function setup() {
 }
 
 describe('Local handoff preview', () => {
+  let onAppStateChange: ((state: AppStateStatus) => void) | undefined;
+
   beforeEach(() => {
     jest.resetAllMocks();
+    onAppStateChange = undefined;
+    jest.spyOn(AppState, 'addEventListener').mockImplementation((_, callback) => {
+      onAppStateChange = callback;
+      return { remove: jest.fn() };
+    });
     jest.mocked(sendCloudHandoff).mockResolvedValue(session);
     jest.mocked(listCloudSessions).mockResolvedValue({ items: [session], has_next_page: false });
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('covers the handoff modal while the app is inactive', () => {
+    const { screen } = setup();
+    const modal = within(screen.UNSAFE_getByType(Modal));
+    act(() => onAppStateChange?.('inactive'));
+    expect(modal.getByLabelText('App content hidden')).toBeTruthy();
+    act(() => onAppStateChange?.('active'));
+    expect(modal.queryByLabelText('App content hidden')).toBeNull();
   });
 
   it('waits for confirmation and sends only the preview to a new Cloud session', async () => {

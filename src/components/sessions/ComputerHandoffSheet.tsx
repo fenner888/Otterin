@@ -5,6 +5,7 @@ import { Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-nativ
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { cloudBotId, cloudQueryKey, listCloudSessions, sendCloudHandoff } from '@api/cloudSessions';
+import { PrivacyShield } from '@components/PrivacyShield';
 import { buildCloudHandoff } from '@lib/cloudHandoff';
 import { useTheme } from '@theme/index';
 
@@ -231,6 +232,7 @@ export function ComputerHandoffSheet({
             </Pressable>
           </View>
         </ScrollView>
+        <PrivacyShield />
       </SafeAreaView>
     </Modal>
   );
