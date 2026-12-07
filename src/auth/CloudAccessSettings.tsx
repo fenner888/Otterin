@@ -6,7 +6,7 @@ import { useTheme } from '@theme/index';
 
 import { connectCloud, disconnectCloud, useCloudAccess } from './cloudAccess';
 
-export function CloudAccessSettings() {
+export function CloudAccessSettings({ signOutOnly = false }: { signOutOnly?: boolean }) {
   const router = useRouter();
   const { tokens } = useTheme();
   const { enabled, ready, busy } = useCloudAccess();
@@ -40,36 +40,42 @@ export function CloudAccessSettings() {
     }
   }
 
+  if (signOutOnly && !enabled && !retrySignOut) return null;
+
   return (
     <View className="border-t border-border-subtle">
-      <Pressable
-        className="flex-row items-center gap-3 px-4 py-3"
-        accessibilityRole="switch"
-        accessibilityState={{ checked: enabled, disabled: !ready || busy }}
-        accessibilityLabel="Cloud access"
-        disabled={!ready || busy}
-        onPress={() => {
-          if (enabled) signOut();
-          else {
-            setPat('');
-            setOrgId('');
-            setError(undefined);
-            setSettingUp(!settingUp);
-          }
-        }}
-      >
-        <View className="flex-1">
-          <Text className="text-text-hi text-text14">Cloud access</Text>
-          <Text className="text-text-low text-text12 mt-0.5">
-            {enabled
-              ? 'On · Turn off to sign out'
-              : 'Off · Optional access to Devin Cloud sessions'}
-          </Text>
-        </View>
-        <View className={`w-12 h-7 rounded-chip p-0.5 ${enabled ? 'bg-brand' : 'bg-tint-primary'}`}>
-          <View className={`w-6 h-6 rounded-chip bg-surface2 ${enabled ? 'ml-auto' : ''}`} />
-        </View>
-      </Pressable>
+      {(!signOutOnly || enabled) && (
+        <Pressable
+          className="flex-row items-center gap-3 px-4 py-3"
+          accessibilityRole="switch"
+          accessibilityState={{ checked: enabled, disabled: !ready || busy }}
+          accessibilityLabel="Cloud access"
+          disabled={!ready || busy}
+          onPress={() => {
+            if (enabled) signOut();
+            else {
+              setPat('');
+              setOrgId('');
+              setError(undefined);
+              setSettingUp(!settingUp);
+            }
+          }}
+        >
+          <View className="flex-1">
+            <Text className="text-text-hi text-text14">Cloud access</Text>
+            <Text className="text-text-low text-text12 mt-0.5">
+              {enabled
+                ? 'On · Turn off to sign out'
+                : 'Off · Optional access to Devin Cloud sessions'}
+            </Text>
+          </View>
+          <View
+            className={`w-12 h-7 rounded-chip p-0.5 ${enabled ? 'bg-brand' : 'bg-tint-primary'}`}
+          >
+            <View className={`w-6 h-6 rounded-chip bg-surface2 ${enabled ? 'ml-auto' : ''}`} />
+          </View>
+        </Pressable>
+      )}
       {settingUp && !enabled && (
         <View className="px-4 pb-4 gap-2">
           <Text className="text-text-mid text-text13">
@@ -111,7 +117,7 @@ export function CloudAccessSettings() {
           </Pressable>
         </View>
       )}
-      {enabled && (
+      {enabled && !signOutOnly && (
         <Pressable
           accessibilityRole="button"
           className="self-start px-4 pb-3"

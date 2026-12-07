@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { Image, View } from 'react-native';
-import { render } from '@testing-library/react-native';
+import { fireEvent, render, waitFor } from '@testing-library/react-native';
 
 jest.mock('expo-router', () => ({
   useRouter: () => ({ push: jest.fn() }),
@@ -11,9 +11,12 @@ jest.mock('@theme/index', () => ({
 jest.mock('react-native-safe-area-context', () => ({
   SafeAreaView: ({ children }: { children: ReactNode }) => children,
 }));
+jest.mock('@auth/keychain', () => ({ deleteSecret: jest.fn() }));
 
 import ICON_WELCOME from '../../assets/brand/icon-welcome.png';
 import WelcomeScreen from '../../src/app/(onboarding)/index';
+import { useCloudAccess } from '@auth/cloudAccess';
+import { deleteSecret } from '@auth/keychain';
 
 describe('Welcome screen', () => {
   it('renders the app icon hidden from accessibility alongside the wordmark', () => {
@@ -28,5 +31,18 @@ describe('Welcome screen', () => {
     expect(logo?.props.source).toEqual(ICON_WELCOME);
     expect(logo?.props.accessible).toBe(false);
     expect(branding?.props.accessibilityElementsHidden).toBe(true);
+    expect(screen.queryByLabelText('Cloud access')).toBeNull();
+  });
+
+  it('lets an opted-in user retry Cloud sign-out without pairing a computer', async () => {
+    useCloudAccess.setState({ enabled: true, ready: true });
+    jest.mocked(deleteSecret).mockRejectedValueOnce(new Error('Keychain unavailable'));
+    const screen = render(<WelcomeScreen />);
+    fireEvent.press(screen.getByLabelText('Cloud access'));
+    fireEvent.press(await screen.findByText('Retry removing credentials'));
+    await waitFor(() => expect(screen.queryByText('Retry removing credentials')).toBeNull());
+    expect(screen.queryByLabelText('Cloud access')).toBeNull();
+    expect(deleteSecret).toHaveBeenLastCalledWith('otterin.cloud.pat.v1');
+    expect(deleteSecret).toHaveBeenCalledTimes(2);
   });
 });
