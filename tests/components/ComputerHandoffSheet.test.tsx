@@ -5,6 +5,7 @@ import { AppState, Modal, type AppStateStatus } from 'react-native';
 
 import { listCloudSessions, sendCloudHandoff } from '@api/cloudSessions';
 import { ComputerHandoffSheet } from '@components/sessions/ComputerHandoffSheet';
+import { buildCloudHandoff } from '@lib/cloudHandoff';
 
 const mockPush = jest.fn();
 jest.mock('expo-router', () => ({ useRouter: () => ({ push: mockPush }) }));
@@ -58,6 +59,44 @@ describe('Local handoff preview', () => {
   });
 
   afterEach(() => jest.restoreAllMocks());
+
+  it.each(['feature/release+build', 'team/café', 'feature/-release'])(
+    'preserves the valid Git branch %s in the preview',
+    (branch) => {
+      expect(
+        buildCloudHandoff({
+          branch,
+          repository: 'mark/otterin',
+          workspaceName: 'otterin',
+          summary: 'Continue.',
+        }),
+      ).toContain(`Branch: ${branch}\n`);
+    },
+  );
+
+  it.each([
+    'HEAD',
+    '-branch',
+    'foo..bar',
+    'foo@{bar',
+    'foo/.bar',
+    'foo/bar.lock/baz',
+    'foo//bar',
+    'foo/bar.',
+    'foo bar',
+    'foo\\bar',
+    'foo[bar',
+    'foo\nbar',
+  ])('rejects the invalid Git branch %j', (branch) => {
+    expect(
+      buildCloudHandoff({
+        branch,
+        repository: 'mark/otterin',
+        workspaceName: 'otterin',
+        summary: 'Continue.',
+      }),
+    ).toBeUndefined();
+  });
 
   it('covers the handoff modal while the app is inactive', () => {
     const { screen } = setup();
