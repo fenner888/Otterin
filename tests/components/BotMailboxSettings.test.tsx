@@ -1,4 +1,6 @@
-import { act, fireEvent, render } from '@testing-library/react-native';
+import { act, fireEvent, render, within } from '@testing-library/react-native';
+import { Modal } from 'react-native';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 
 import { requestBotMailbox } from '@auth/computerBridge';
 import { BotMailboxSettings } from '@components/BotMailboxSettings';
@@ -8,8 +10,24 @@ jest.mock('@auth/computerBridge', () => ({ requestBotMailbox: jest.fn() }));
 jest.mock('@lib/confirm', () => ({ confirmAction: jest.fn() }));
 jest.mock('@components/PrivacyShield', () => ({ PrivacyShield: () => null }));
 jest.mock('react-native-safe-area-context', () => ({
+  SafeAreaProvider: ({ children }: { children: React.ReactNode }) => children,
   SafeAreaView: ({ children }: { children: React.ReactNode }) => children,
 }));
+
+it('measures the safe area inside the modal for a long paired computer name', () => {
+  const computerName = 'ip-172-16-4-2.us-west-2.compute.internal';
+  const screen = render(
+    <BotMailboxSettings computers={[{
+      bridgeId: 'bridge-test', computerName, pairedAt: 0,
+      permissions: ['session:create'], transportKind: 'tailscale_vpn',
+    }]} />,
+  );
+  fireEvent.press(screen.getByText(`Manage Bot mailbox · ${computerName}`));
+  const modal = within(screen.UNSAFE_getByType(Modal));
+  const provider = within(modal.UNSAFE_getByType(SafeAreaProvider));
+  const safeArea = within(provider.UNSAFE_getByType(SafeAreaView));
+  expect(safeArea.getByRole('header', { name: `Bot mailbox · ${computerName}` })).toBeTruthy();
+});
 jest.mock('@theme/index', () => ({
   useTheme: () => ({ tokens: { textLow: { hex: 'low' } } }),
 }));

@@ -1,6 +1,6 @@
-import { useRef, useState } from 'react';
+import { type PropsWithChildren, useRef, useState } from 'react';
 import { Clipboard, Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 
 import { requestBotMailbox } from '@auth/computerBridge';
 import type { PairedComputerSummary } from '@auth/pairedComputers';
@@ -13,6 +13,16 @@ import {
   type MailboxPhoneState,
 } from '../../bridge/src/bot-mailbox-schema';
 import { PrivacyShield } from './PrivacyShield';
+
+function MailboxSafeArea({ children }: PropsWithChildren) {
+  return (
+    <SafeAreaProvider>
+      <SafeAreaView className="flex-1 bg-surface0" accessibilityViewIsModal>
+        {children}
+      </SafeAreaView>
+    </SafeAreaProvider>
+  );
+}
 
 function AccessRequests({
   mailbox,
@@ -225,7 +235,7 @@ function MailboxSheet({ computer, close }: { computer: PairedComputerSummary; cl
   const inputClass = 'rounded-button bg-surface1 px-3 py-2 text-text-hi text-text14';
   return (
     <Modal visible animationType="slide" onRequestClose={close}>
-      <SafeAreaView className="flex-1 bg-surface0">
+      <MailboxSafeArea>
         <ScrollView className="px-5" contentContainerClassName="gap-3 pb-10">
           <Text accessibilityRole="header" className="text-text-hi text-text20">
             Bot mailbox · {computer.computerName}
@@ -409,7 +419,7 @@ function MailboxSheet({ computer, close }: { computer: PairedComputerSummary; cl
           )}
         </ScrollView>
         <PrivacyShield />
-      </SafeAreaView>
+      </MailboxSafeArea>
     </Modal>
   );
 }

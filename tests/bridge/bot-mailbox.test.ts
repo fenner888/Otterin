@@ -315,6 +315,61 @@ describe('shared Bot mailbox', () => {
     expect(f.replies).toEqual([MARKER + '{"result":"pending"}', MARKER + '{"result":"granted"}']);
   });
 
+  it('keeps a second pending session from the same creator after phone Allow and desktop refresh', async () => {
+    const f = await fixture();
+    await f.mailbox.configure({ ...f.credentials, phoneManagement: true });
+    const sessions = ['Amber', 'Birch', 'Cedar'].map((name) => ({
+      name, sessionId: `devin-${name.toLowerCase()}`, botId: `bot-${name.toLowerCase()}`,
+    }));
+    const [amber, birch, cedar] = sessions;
+    f.setSessions(f.session({ session_id: amber!.sessionId }), f.session({ session_id: birch!.sessionId }));
+    const fetchCloud = f.fetchCloud.getMockImplementation()!;
+    f.fetchCloud.mockImplementation(async (url, init) => {
+      const session = sessions.find(({ sessionId }) => url.includes(`/${sessionId}/messages?`));
+      if (!session) return fetchCloud(url, init);
+      return Response.json({
+        has_next_page: false,
+        items: [{
+          ...f.message(),
+          created_at: NOW,
+          message: MARKER + JSON.stringify({ action: 'hello', botId: session.botId, name: session.name }),
+        }],
+      });
+    });
+    const initial = await f.mailbox.phoneCommand({ action: 'list' }, 'phone');
+    expect(initial.accessRequests?.map(({ name }) => name)).toEqual(['Amber', 'Birch']);
+    const [amberRequest, birchRequest] = initial.accessRequests!;
+    const scope = { workspaceId: f.grant.workspaceId, durationDays: 1, status: true, start: false };
+    await expect(f.mailbox.phoneCommand({
+      action: 'allow_all_access', requestIds: [amberRequest!.id, birchRequest!.id], scope,
+    }, 'phone')).rejects.toThrow();
+    const allowed = await f.mailbox.phoneCommand({
+      action: 'allow_access', requestId: amberRequest!.id, scope,
+    }, 'phone');
+    expect(allowed.grants.map(({ cloudSessionId }) => cloudSessionId)).toEqual([amber!.sessionId]);
+    expect(allowed.accessRequests).toEqual([birchRequest]);
+
+    f.setSessions(...sessions.map(({ sessionId }) => f.session({ session_id: sessionId })));
+    const restarted = await f.restart();
+    await restarted.refresh();
+    expect((await restarted.publicView()).accessRequests.map(({ name }) => name)).toEqual(['Birch', 'Cedar']);
+    await restarted.accessCommand({ action: 'dismiss_access', requestId: birchRequest!.id });
+    await restarted.refresh();
+    expect((await restarted.publicView()).accessRequests.map(({ name }) => name)).toEqual(['Cedar']);
+    f.setTime(NOW + 300_000);
+    await restarted.refresh();
+    expect((await restarted.publicView()).accessRequests).toEqual([]);
+    expect(f.fetchCloud.mock.calls.filter(([, init]) => init?.method === 'POST').map(([url, init]) => [
+      new URL(url).pathname.split('/').at(-2), JSON.parse(String(init?.body)).message,
+    ])).toEqual([
+      [amber!.sessionId, MARKER + '{"result":"pending"}'],
+      [birch!.sessionId, MARKER + '{"result":"pending"}'],
+      [amber!.sessionId, MARKER + '{"result":"granted"}'],
+      [cedar!.sessionId, MARKER + '{"result":"pending"}'],
+      [birch!.sessionId, MARKER + '{"result":"refused","reason":"dismissed"}'],
+    ]);
+  });
+
   it('supports multiple requests, Dismiss, and phone Allow all without accepting stale decisions', async () => {
     const f = await fixture();
     await f.mailbox.configure({ ...f.credentials, phoneManagement: true });
@@ -417,7 +472,7 @@ describe('shared Bot mailbox', () => {
     expect(f.listSessions).not.toHaveBeenCalled();
   });
 
-  it('ignores untagged, wrong-organization and wrong-session sessions', async () => {
+  it('ignores untagged and wrong-organization sessions and only discovers hello in ungranted sessions', async () => {
     const f = await fixture();
     await f.enable();
     f.setSessions(
@@ -425,10 +480,12 @@ describe('shared Bot mailbox', () => {
       f.session({ tags: [] }),
       f.session({ session_id: 'devin-other' }),
     );
+    f.setMessages(f.message());
     await f.mailbox.poll();
-    expect(f.fetchCloud).toHaveBeenCalledTimes(2);
-    expect(f.fetchCloud.mock.calls.some(([url]) => url.includes('/messages?'))).toBe(false);
+    expect(f.fetchCloud.mock.calls.filter(([url]) => url.includes('/messages?')).map(([url]) => url))
+      .toEqual([expect.stringContaining('/devin-other/messages?')]);
     expect(f.listSessions).not.toHaveBeenCalled();
+    expect(f.replies).toEqual([]);
   });
 
   it('refuses an unmapped creator only in an explicitly monitored session', async () => {

@@ -91,18 +91,17 @@ type Pending = MailboxPhoneState['pending'][number] & {
 };
 type RefusalReason = z.infer<typeof mailboxRefusalSchema>['reason'];
 type RetiredRoute = NonNullable<MailboxState['retiredRoutes']>[number];
-function knownRoute(state: MailboxState, sessionId: string, userId: string, now: number) {
+function knownSession(state: MailboxState, sessionId: string, now: number) {
   return state.grants.some((grant) =>
-    grant.expiresAt + freshnessMs > now &&
-    (grant.cloudSessionId === sessionId || grant.userId === userId),
+    grant.expiresAt + freshnessMs > now && grant.cloudSessionId === sessionId,
   ) || state.retiredRoutes?.some((route) =>
-    route.until > now && (route.cloudSessionId === sessionId || route.userId === userId),
+    route.until > now && route.cloudSessionId === sessionId,
   );
 }
 
 function pendingAccess(state: MailboxState, now: number) {
-  return (state.accessRequests ?? []).filter(({ outcome, expiresAt, cloudSessionId, userId }) =>
-    outcome === 'pending' && expiresAt > now && !knownRoute(state, cloudSessionId, userId, now),
+  return (state.accessRequests ?? []).filter(({ outcome, expiresAt }) =>
+    outcome === 'pending' && expiresAt > now,
   );
 }
 
@@ -395,9 +394,9 @@ export class BotMailbox {
         if (requests.length !== ids.size) return;
         let next = state;
         if (scope) {
+          if (new Set(requests.map(({ userId }) => userId)).size !== requests.length) return;
           const { durationDays, ...grantScope } = scope;
           for (const { botId, cloudSessionId, userId } of requests) {
-            if (knownRoute(next, cloudSessionId, userId, now)) return;
             const grant = withGrant(next, {
               ...grantScope, botId, cloudSessionId, userId, expiresAt: now + durationDays * dayMs,
             }, now);
@@ -474,7 +473,7 @@ export class BotMailbox {
       });
       const state = this.registry.mailboxState();
       await this.scan(credentials, params, revision, controller.signal, (id, session) =>
-        !routes.has(id) && !session.is_archived && !knownRoute(state, id, session.user_id, now) &&
+        !session.is_archived && !knownSession(state, id, now) &&
         !state.accessRequests?.some((request) => request.expiresAt > now &&
           request.cloudSessionId === id && request.userId === session.user_id), true);
     } finally {
@@ -695,7 +694,7 @@ export class BotMailbox {
     const recorded = await this.updateState((state) => {
       const now = this.now();
       if (signal.aborted || this.changes || revision !== this.configurationRevision ||
-        expiresAt <= now || knownRoute(state, sessionId, userId, now)) return;
+        expiresAt <= now || knownSession(state, sessionId, now)) return;
       const live = (state.accessRequests ?? []).filter((entry) => entry.expiresAt > now);
       if (live.length >= 100 || pendingAccess(state, now).length >= maximumBotAccessRequests ||
         live.some((request) => request.cloudSessionId === sessionId && request.userId === userId)) return;
