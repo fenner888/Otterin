@@ -122,6 +122,13 @@ function validateApp(app) {
     }
   }
   const bundledLicense = resolve(app, 'Contents', 'Resources', 'LICENSE.txt');
+  for (const name of ['icon-transparent', 'wordmark-transparent', 'wordmark-onlight']) {
+    const bundledArtwork = resolve(app, 'Contents', 'Resources', `${name}.png`);
+    requirePath(bundledArtwork, 'Otterin branding');
+    if (sha256(bundledArtwork) !== sha256(resolve(repositoryRoot, 'assets', 'brand', `${name}.png`))) {
+      throw new Error('Bundled Otterin branding does not match the repository artwork');
+    }
+  }
   requirePath(bundledLicense, 'bundled MIT license');
   if (readFileSync(bundledLicense, 'utf8') !== expectedLicense) {
     throw new Error('Bundled MIT license does not match the repository license');
