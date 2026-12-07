@@ -413,6 +413,32 @@ describe('shared Bot mailbox', () => {
     expect(f.replies).toEqual([MARKER + '{"result":"pending"}', MARKER + '{"result":"granted"}']);
   });
 
+  it.each(['desktop', 'phone'])('closes a matching pending check-in when saving a manual %s grant', async (client) => {
+    const f = await fixture();
+    await f.mailbox.configure({ ...f.credentials, phoneManagement: true });
+    f.setSessions(f.session());
+    f.setMessages(f.message('hello', { botId: 'bot-check-in', workspaceId: undefined }));
+    await f.mailbox.refresh();
+    expect((await f.mailbox.publicView()).accessRequests).toHaveLength(1);
+
+    if (client === 'phone') {
+      const { botId, userId, cloudSessionId, workspaceId, status, start } = f.grant;
+      await f.mailbox.phoneCommand({
+        action: 'grant', grant: { botId, userId, cloudSessionId, workspaceId, status, start, durationDays: 1 },
+      }, 'phone');
+    } else {
+      await f.mailbox.grant(f.grant);
+    }
+    expect((await f.mailbox.publicView()).accessRequests).toEqual([]);
+    const restarted = await f.restart();
+    f.setTime(NOW + 300_000);
+    await restarted.refresh();
+    expect((await restarted.publicView()).grants).toContainEqual(expect.objectContaining({
+      userId: USER, cloudSessionId: SESSION,
+    }));
+    expect(f.replies).toEqual([MARKER + '{"result":"pending"}']);
+  });
+
   it('supports multiple requests, Dismiss, and phone Allow all without accepting stale decisions', async () => {
     const f = await fixture();
     await f.mailbox.configure({ ...f.credentials, phoneManagement: true });

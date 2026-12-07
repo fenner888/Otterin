@@ -339,7 +339,16 @@ export class BotMailbox {
           (deviceId && (!state.credentials.phoneManagement || !this.canApprove(deviceId)))
         )
           return;
-        return withGrant(state, grant, this.now());
+        const next = withGrant(state, grant, this.now());
+        if (!next?.accessRequests) return next;
+        return {
+          ...next,
+          accessRequests: next.accessRequests.map((request) =>
+            request.outcome === 'pending' && request.userId === grant.userId &&
+              request.cloudSessionId === grant.cloudSessionId
+              ? { ...request, outcome: 'granted' }
+              : request),
+        };
       });
       if (!saved) throw new Error('Could not save grant');
       this.cursors.clear();
