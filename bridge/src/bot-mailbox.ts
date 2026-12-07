@@ -428,7 +428,12 @@ export class BotMailbox {
       .update(JSON.stringify([sessionId, message.event_id]))
       .digest('hex');
     const expiresAt = createdAt + freshnessMs;
-    if (this.registry.mailboxState().processed.some((entry) => entry.id === id)) return;
+    const processed = this.registry.mailboxState().processed;
+    if (
+      processed.some((entry) => entry.id === id) ||
+      processed.filter((entry) => entry.expiresAt > this.now()).length >= 1000
+    )
+      return;
     const destination = (await this.workspaceOptions()).find(
       (option) => option.id === request.workspaceId,
     );
@@ -438,21 +443,23 @@ export class BotMailbox {
       this.activeGrant(userId, revision)?.revision !== grant.revision
     )
       return;
-    if (!destination) {
-      await this.reply(
+    if (
+      !destination &&
+      !(await this.reply(
         sessionId,
         revision,
         'Otterin: request denied because the granted workspace is unavailable.',
-      );
+      ))
+    )
       return;
-    }
     const claimed = await this.updateState((state) => {
-      if (this.activeGrant(userId, revision)?.revision !== grant.revision || signal.aborted) return;
-      const processed = state.processed.filter((entry) => entry.expiresAt > this.now());
-      if (processed.length >= 1000 || processed.some((entry) => entry.id === id)) return;
-      return { ...state, processed: [...processed, { id, expiresAt }] };
+      if (signal.aborted || revision !== this.configurationRevision) return;
+      if (destination && this.activeGrant(userId, revision)?.revision !== grant.revision) return;
+      const live = state.processed.filter((entry) => entry.expiresAt > this.now());
+      if (live.length >= 1000 || live.some((entry) => entry.id === id)) return;
+      return { ...state, processed: [...live, { id, expiresAt }] };
     });
-    if (!claimed || signal.aborted) return;
+    if (!destination || !claimed || signal.aborted) return;
     if (expiresAt <= this.now() || this.activeGrant(userId, revision)?.revision !== grant.revision)
       return;
     if (request.action === 'start') {
@@ -574,9 +581,9 @@ export class BotMailbox {
     return `/${normalizeCloudSessionId(id)}/messages`;
   }
 
-  private async reply(sessionId: string, revision: number, message: string): Promise<void> {
+  private async reply(sessionId: string, revision: number, message: string): Promise<boolean> {
     const { credentials } = this.registry.mailboxState();
-    if (!credentials || this.changes || revision !== this.configurationRevision) return;
+    if (!credentials || this.changes || revision !== this.configurationRevision) return false;
     try {
       const result = cloudSession
         .pick({ session_id: true, org_id: true })
@@ -594,8 +601,10 @@ export class BotMailbox {
       ) {
         throw new Error('Unexpected mailbox reply');
       }
+      return true;
     } catch {
       this.audit('reply_failed');
+      return false;
     }
   }
 

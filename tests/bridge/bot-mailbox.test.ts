@@ -175,23 +175,53 @@ describe('shared Bot mailbox', () => {
     expect((await f.mailbox.view()).grants).toEqual([replacement]);
   });
 
-  it('resolves a granted workspace beyond the visible options and denies an unavailable one without claiming work', async () => {
+  it('resolves a granted workspace beyond the visible options', async () => {
     const path = '/Users/tester/workspace';
     const f = await fixture(path);
     await f.enable();
     const recent = Array.from({ length: 25 }, (_, index) => `/Users/tester/recent-${index}`);
-    f.setWorkspaces(recent);
+    f.setWorkspaces([...recent, path]);
+    expect((await f.mailbox.view()).workspaces).toHaveLength(25);
     f.setMessages(f.message());
+    await f.mailbox.poll();
+    expect(f.listSessions).toHaveBeenCalledTimes(1);
+  });
+
+  it('records a posted workspace denial and does not repeat it when the message page has no end cursor', async () => {
+    const path = '/Users/tester/workspace';
+    const f = await fixture(path);
+    await f.enable();
+    f.setWorkspaces([]);
+    const request = f.message();
+    f.setMessages(request);
     await f.mailbox.poll();
     expect(f.replies).toEqual([
       'Otterin: request denied because the granted workspace is unavailable.',
     ]);
-    expect(f.registry.mailboxState().processed).toEqual([]);
-    f.setWorkspaces([...recent, path]);
-    expect((await f.mailbox.view()).workspaces).toHaveLength(25);
+    expect((await f.repository.loadOrCreate()).mailbox?.processed).toHaveLength(1);
+    await f.mailbox.poll();
+    expect(f.replies).toHaveLength(1);
+    expect(f.listSessions).not.toHaveBeenCalled();
+
+    f.setWorkspaces([path]);
+    f.setMessages(request, { ...request, event_id: 'event-2' });
     await f.mailbox.poll();
     expect(f.replies).toHaveLength(2);
     expect(f.listSessions).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not record a workspace denial when the reply fails', async () => {
+    const f = await fixture();
+    await f.enable();
+    f.setWorkspaces([]);
+    f.setMessages(f.message());
+    const fetchCloud = f.fetchCloud.getMockImplementation()!;
+    f.fetchCloud.mockImplementation(async (url, init) =>
+      init?.method === 'POST' ? new Response(null, { status: 503 }) : fetchCloud(url, init),
+    );
+    await f.mailbox.poll();
+    expect(f.audit).toHaveBeenCalledWith('reply_failed');
+    expect(f.registry.mailboxState().processed).toEqual([]);
   });
 
   it('drains in-flight protected writes and forbids new writes after stop', async () => {
