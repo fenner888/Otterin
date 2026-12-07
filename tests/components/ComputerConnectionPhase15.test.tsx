@@ -49,6 +49,7 @@ let mockComputers: Array<{
 }> = [];
 
 jest.mock('expo-router', () => ({
+  useLocalSearchParams: () => ({}),
   useRouter: () => ({ replace: mockReplace, back: mockBack }),
   useSegments: () => ['(main)'],
 }));

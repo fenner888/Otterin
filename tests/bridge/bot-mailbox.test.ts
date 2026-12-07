@@ -44,7 +44,7 @@ async function fixture(path = '/Users/tester/workspace') {
   const handles = new WorkspaceHandleRegistry(BRIDGE, randomBytes(32));
   const workspaceId = handles.register(path, NOW);
   let workspacePaths = [path];
-  const listSessions = jest.fn(async () => ({
+  const listSessions = jest.fn<ReturnType<SessionDiscoveryAdapter['listSessions']>, [unknown?]>(async () => ({
     sessions: [
       {
         sessionId: 'private-local-session',
@@ -572,6 +572,67 @@ describe('shared Bot mailbox', () => {
     f.setMessages({ ...f.message(), source: 'other' });
     await expect(f.mailbox.poll()).rejects.toThrow();
     expect(f.listSessions).not.toHaveBeenCalled();
+  });
+
+  it('correlates a phone check with a Devin-authored command and publishes the real Connector result', async () => {
+    const f = await fixture();
+    await f.enable();
+    f.setSessions(f.session({ title: 'Frankie' }));
+    const view = await f.mailbox.mobileView('phone');
+    expect(view.grants).toMatchObject([{ name: 'Frankie', workspaceName: 'workspace', status: true }]);
+    const dispatch = await f.mailbox.requestStatus(view.grants[0]!.grantId, 'phone');
+    expect(dispatch.status).toBe('waiting');
+    if (dispatch.status !== 'waiting') throw new Error('Expected a nonce');
+    const { nonce } = dispatch;
+    expect(f.replies[0]).toContain(MARKER + JSON.stringify({ action: 'status', workspaceId: f.grant.workspaceId, nonce }));
+    expect(f.mailbox.statusResult(nonce, 'other-phone')).toEqual({ status: 'failed', reason: 'request_unavailable' });
+    f.setMessages(f.message('status', { nonce }, 'user'));
+    await f.mailbox.poll();
+    expect(f.listSessions).not.toHaveBeenCalled();
+    f.setMessages(f.message('status', { nonce }));
+    await f.mailbox.poll();
+    await f.mailbox.poll();
+    const result = { status: 'active', checkedAt: NOW + 10_000 };
+    expect(f.listSessions).toHaveBeenCalledTimes(1);
+    expect(f.createSession).not.toHaveBeenCalled();
+    expect(f.replies[1]).toBe(MARKER + JSON.stringify({ result: 'workspace_status', nonce, ...result }));
+    expect(f.mailbox.statusResult(nonce, 'phone')).toEqual(result);
+    expect(f.fetchCloud.mock.calls.filter(([, init]) => init?.method === 'POST').map(([url]) =>
+      new URL(url).pathname.split('/').at(-2),
+    )).toEqual([SESSION, SESSION]);
+  });
+
+  it.each([
+    ['complete', undefined, 'idle'],
+    ['repeating cursor', 'more', 'failed'],
+  ] as const)('only reports idle when the listing is complete: %s', async (_label, nextCursor, status) => {
+    const f = await fixture();
+    await f.enable();
+    f.listSessions.mockResolvedValue({ sessions: [], nextCursor });
+    const { grants } = await f.mailbox.mobileView('phone');
+    const dispatch = await f.mailbox.requestStatus(grants[0]!.grantId, 'phone');
+    if (dispatch.status !== 'waiting') throw new Error('Expected a nonce');
+    f.setMessages(f.message('status', { nonce: dispatch.nonce }));
+    await f.mailbox.poll();
+    expect(f.mailbox.statusResult(dispatch.nonce, 'phone')).toEqual(status === 'idle'
+      ? { status, checkedAt: NOW + 10_000 }
+      : { status, reason: 'incomplete' });
+  });
+
+  it.each(['timed_out', 'expired', 'revoked'] as const)('returns %s rather than status when access or request is no longer live', async (reason) => {
+    const f = await fixture();
+    await f.enable();
+    const view = await f.mailbox.mobileView('phone');
+    const dispatch = await f.mailbox.requestStatus(view.grants[0]!.grantId, 'phone');
+    if (dispatch.status !== 'waiting') throw new Error('Expected a nonce');
+    if (reason === 'revoked') await f.mailbox.revoke(USER);
+    if (reason === 'expired') f.setTime(f.grant.expiresAt);
+    if (reason === 'timed_out') f.setTime(NOW + 120_000);
+    f.setMessages(f.message('status', { nonce: dispatch.nonce }));
+    await f.mailbox.poll();
+    expect(f.mailbox.statusResult(dispatch.nonce, 'phone')).toEqual({ status: 'failed', reason });
+    expect(f.listSessions).not.toHaveBeenCalled();
+    if (reason !== 'timed_out') expect((await f.mailbox.mobileView('phone')).grants).toEqual([]);
   });
 
   it('ignores untagged and wrong-organization sessions and only discovers hello in ungranted sessions', async () => {

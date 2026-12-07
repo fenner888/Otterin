@@ -154,6 +154,33 @@ export const mailboxPhoneStateSchema = mailboxPublicStateSchema
   })
   .strict();
 
+export const mailboxStatusNonceSchema = z.uuid();
+export const mailboxMobileRequestSchema = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('list') }).strict(),
+  z.object({ action: z.literal('status.request'), grantId: z.uuid() }).strict(),
+  z.object({ action: z.literal('status.result'), nonce: mailboxStatusNonceSchema }).strict(),
+]);
+
+export const mailboxMobileStateSchema = mailboxPhoneStateSchema.extend({
+  organizationFingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  grants: z.array(botGrantInputSchema.safeExtend({
+    grantId: z.uuid(),
+    name: grantDisplayName,
+    workspaceName: z.string().min(1).max(160).optional(),
+  })).max(maximumBotGrants),
+}).strict();
+
+export const mailboxStatusFailureSchema = z.enum([
+  'not_checked_in', 'expired', 'revoked', 'out_of_scope', 'workspace_unavailable',
+  'incomplete', 'activity_unavailable', 'cloud_unavailable', 'reply_failed', 'timed_out',
+  'request_unavailable', 'busy', 'denied',
+]);
+export const mailboxStatusResultSchema = z.union([
+  z.object({ status: z.literal('waiting'), nonce: mailboxStatusNonceSchema }).strict(),
+  z.object({ status: z.enum(['active', 'idle']), checkedAt: time }).strict(),
+  z.object({ status: z.literal('failed'), reason: mailboxStatusFailureSchema }).strict(),
+]);
+
 export const mailboxAuditSchema = z.enum([
   'poll_failed',
   'grant_saved',
@@ -174,6 +201,10 @@ export type MailboxState = z.infer<typeof mailboxStateSchema>;
 export type BotGrantInput = z.infer<typeof botGrantInputSchema>;
 export type MailboxPhoneCommand = z.infer<typeof mailboxPhoneCommandSchema>;
 export type MailboxPhoneState = z.infer<typeof mailboxPhoneStateSchema>;
+export type MailboxMobileRequest = z.infer<typeof mailboxMobileRequestSchema>;
+export type MailboxMobileState = z.infer<typeof mailboxMobileStateSchema>;
+export type MailboxStatusResult = z.infer<typeof mailboxStatusResultSchema>;
+export type MailboxStatusFailure = z.infer<typeof mailboxStatusFailureSchema>;
 export type MailboxAudit = z.infer<typeof mailboxAuditSchema>;
 export type MailboxAccessCommand = z.infer<typeof mailboxAccessCommandSchema>;
 export type MailboxAccessRequest = z.infer<typeof accessRequestSchema>;

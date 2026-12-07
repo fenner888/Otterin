@@ -1,0 +1,247 @@
+import { useQueries } from '@tanstack/react-query';
+import { useFocusEffect, useRouter } from 'expo-router';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AppState, Clipboard, ScrollView, Text, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+
+import { useConnections } from '@auth/ConnectionContext';
+import { readBotWorkspaceStatus, requestBotWorkspaceStatus } from '@auth/computerBridge';
+import { CloudSessionButton, CloudSessionHeader } from '@components/sessions/CloudSessionChrome';
+import { mailboxReadError } from '@lib/botMailboxPresentation';
+import { botMailboxQuery } from '@lib/useBotMailboxLabels';
+import type { MailboxMobileState, MailboxStatusFailure, MailboxStatusResult } from '../../../bridge/src/bot-mailbox-schema';
+
+type Grant = MailboxMobileState['grants'][number];
+type VerifiedStatus = Extract<MailboxStatusResult, { checkedAt: number }>;
+
+const statusFailure: Record<MailboxStatusFailure, string> = {
+  not_checked_in: 'Connector could not verify this Bot’s dedicated session. Ask the Bot in Devin to check its mailbox session.',
+  expired: 'This grant expired. Ask the owner to renew access on Connector.',
+  revoked: 'This grant was revoked or replaced. Review access on Connector.',
+  out_of_scope: 'This grant does not allow Read status. Review its scope on Connector.',
+  workspace_unavailable: 'The approved workspace is unavailable. Check it on the computer.',
+  incomplete: 'Connector could not inspect all activity. Workspace status is unverified.',
+  activity_unavailable: 'Connector could not read workspace activity. Check Devin on the computer and retry.',
+  cloud_unavailable: 'Connector could not contact the dedicated Devin session. Check the mailbox connection on the computer and retry.',
+  reply_failed: 'Connector could not post the verified result to the dedicated session. Retry.',
+  timed_out: 'Timed out waiting for the Bot to reply. Check its dedicated session in Devin and retry.',
+  request_unavailable: 'Connector no longer has this check. Retry.',
+  busy: 'Connector is already handling checks. Wait a moment and retry.',
+  denied: 'Start sessions is not allowed for this iPhone. Check its permissions on the computer.',
+};
+
+function BotGrantCard({ bridgeId, grant, active, refreshing }: {
+  bridgeId: string;
+  grant: Grant;
+  active: boolean;
+  refreshing: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [advanced, setAdvanced] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [nonce, setNonce] = useState<string>();
+  const [lastVerified, setLastVerified] = useState<VerifiedStatus>();
+  const [error, setError] = useState<string>();
+  const current = useRef(0);
+  const expiry = new Date(grant.expiresAt).toLocaleString();
+  const scope = [grant.status && 'Read status', grant.start && 'Request starts (iPhone approval)'].filter(Boolean).join(' · ');
+
+  useEffect(() => () => { current.current++; }, []);
+
+  useEffect(() => {
+    if (!nonce) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const started = Date.now();
+    const poll = async () => {
+      try {
+        const result = await readBotWorkspaceStatus(bridgeId, nonce);
+        if (cancelled) return;
+        if (result.status === 'waiting' && Date.now() - started < 100_000) {
+          timer = setTimeout(poll, 3000);
+          return;
+        }
+        if (result.status === 'waiting') setError(statusFailure.timed_out);
+        else if (result.status === 'failed') setError(statusFailure[result.reason]);
+        else setLastVerified(result);
+      } catch (cause) {
+        if (!cancelled) setError(mailboxReadError(cause));
+      }
+      if (!cancelled) {
+        setNonce(undefined);
+        setChecking(false);
+      }
+    };
+    timer = setTimeout(poll, 3000);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [bridgeId, nonce]);
+
+  async function checkStatus() {
+    if (!active || refreshing || checking || !grant.status) return;
+    const sequence = ++current.current;
+    setChecking(true);
+    setError(undefined);
+    try {
+      const result = await requestBotWorkspaceStatus(bridgeId, grant.grantId);
+      if (sequence !== current.current) return;
+      if (result.status === 'waiting') {
+        setNonce(result.nonce);
+        return;
+      }
+      if (result.status === 'failed') setError(statusFailure[result.reason]);
+      else setLastVerified(result);
+    } catch (cause) {
+      if (sequence === current.current) setError(mailboxReadError(cause));
+    }
+    if (sequence === current.current) setChecking(false);
+  }
+
+  return (
+    <View className="rounded-card bg-surface1 p-3 gap-2">
+      <CloudSessionButton label={grant.name ?? 'Connected Bot'} onPress={() => setOpen(!open)} />
+      <Text className="text-text-hi text-text14">{grant.workspaceName ?? 'Workspace unavailable'} · {scope}</Text>
+      <Text className="text-text-mid text-text12">
+        {active ? `Approved · Expires ${expiry}` : `Expired ${expiry}. Review access on Connector.`}
+      </Text>
+      {open && (
+        <>
+          {grant.status && <CloudSessionButton
+            label="Check workspace status"
+            disabled={!active || refreshing || checking}
+            onPress={checkStatus}
+          />}
+          {checking && <Text className="text-text-mid text-text14">Waiting for the Bot and Connector…</Text>}
+          {error && <Text accessibilityRole="alert" className="text-failed text-text14">{error}</Text>}
+          {lastVerified && (
+            <Text accessibilityLiveRegion="polite" className="text-text-hi text-text14">
+              Last verified: {lastVerified.status === 'active' ? 'Active' : 'Idle'} · {new Date(lastVerified.checkedAt).toLocaleString()}
+            </Text>
+          )}
+          <CloudSessionButton label={advanced ? 'Hide Bot details' : 'Advanced Bot details'} onPress={() => setAdvanced(!advanced)} />
+          {advanced && <Text selectable className="text-text-mid text-text12">{grant.botId} · {grant.cloudSessionId}</Text>}
+        </>
+      )}
+    </View>
+  );
+}
+
+function MailboxJourney({ mailbox, bridgeId, refreshing }: {
+  mailbox: MailboxMobileState;
+  bridgeId: string;
+  refreshing: boolean;
+}) {
+  const [advanced, setAdvanced] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [, setClock] = useState(0);
+  const now = Date.now();
+  const pending = mailbox.accessRequests?.filter(({ expiresAt }) => expiresAt > now) ?? [];
+
+  useEffect(() => {
+    const nextExpiry = Math.min(...[...mailbox.grants, ...(mailbox.accessRequests ?? [])]
+      .map(({ expiresAt }) => expiresAt)
+      .filter((expiry) => expiry > now));
+    if (!Number.isFinite(nextExpiry)) return;
+    const timer = setTimeout(() => setClock(nextExpiry), Math.min(nextExpiry - now, 2_147_483_647));
+    return () => clearTimeout(timer);
+  }, [mailbox, now]);
+
+  if (!mailbox.configured) {
+    return <Text className="text-text-mid text-text14">Off. On the computer, open Connector → Bot mailbox to save the mailbox credentials.</Text>;
+  }
+  const workspace = mailbox.workspaces[0]?.name;
+  return (
+    <>
+      <Text className="text-text-mid text-text14">Mailbox enabled</Text>
+      {mailbox.grants.map((grant) => (
+        <BotGrantCard key={grant.grantId} bridgeId={bridgeId} grant={grant} active={grant.expiresAt > now} refreshing={refreshing} />
+      ))}
+      {pending.map((request) => (
+        <View key={request.id} className="rounded-card bg-surface1 p-3 gap-2">
+          <Text className="text-text-hi text-text14">{request.name} · Pending approval</Text>
+          <Text className="text-text-mid text-text12">
+            Suggested: {workspace ?? 'Choose a workspace'} · Read status · 1 day if approved
+          </Text>
+          <Text className="text-text-mid text-text12">Check-in expires {new Date(request.expiresAt).toLocaleTimeString()}</Text>
+          <Text className="text-text-mid text-text14">
+            {mailbox.phoneManagement
+              ? 'Review in iPhone Settings → Bot mailbox, or on the computer in Connector.'
+              : 'The owner can review and approve this request in Connector on the computer.'}
+          </Text>
+        </View>
+      ))}
+      {!mailbox.grants.some(({ expiresAt }) => expiresAt > now) && !pending.length && (
+        <Text className="text-text-mid text-text14">
+          No active grants. In Devin, ask your Bot to check in using the instructions under Advanced.
+          If an earlier grant expired or was removed, review access in Connector on the computer.
+        </Text>
+      )}
+      <CloudSessionButton label={advanced ? 'Hide Advanced' : 'Advanced'} onPress={() => setAdvanced(!advanced)} />
+      {advanced && (
+        <>
+          <Text selectable className="text-text-mid text-text12">Mailbox tag: {mailbox.tag}</Text>
+          <CloudSessionButton label={copied ? 'Instructions copied' : 'Copy Bot check-in instructions'} onPress={() => {
+            Clipboard.setString(
+              `In a dedicated Devin session tagged ${mailbox.tag}, post this as a Devin-authored message with your Bot ID and display name:\n` +
+              'OTTERIN_MAILBOX_V1 {"action":"hello","botId":"bot-YOUR-ID","name":"Your name"}',
+            );
+            setCopied(true);
+          }} />
+        </>
+      )}
+    </>
+  );
+}
+
+export default function BotsScreen() {
+  const router = useRouter();
+  const { computers, isLoading, connectionError } = useConnections();
+  const queries = useQueries({
+    queries: computers.map(({ bridgeId }) => botMailboxQuery(bridgeId)),
+  });
+  const refresh = useRef(() => {});
+  refresh.current = () => { for (const query of queries) query.refetch(); };
+
+  useFocusEffect(useCallback(() => {
+    refresh.current();
+    const subscription = AppState.addEventListener('change', (next) => {
+      if (next === 'active') refresh.current();
+    });
+    return () => subscription.remove();
+  }, []));
+
+  return (
+    <SafeAreaView className="flex-1 bg-surface0" edges={['top']}>
+      <CloudSessionHeader title="Bots" fallback={computers.length ? '/(main)' : '/(onboarding)'} />
+      <ScrollView className="px-5" contentContainerClassName="gap-4 pb-10">
+        {isLoading && <Text className="text-text-mid text-text14">Loading paired computers…</Text>}
+        {connectionError && <Text accessibilityRole="alert" className="text-failed text-text14">{connectionError}</Text>}
+        {!isLoading && !connectionError && !computers.length && (
+          <>
+            <Text className="text-text-mid text-text14">First, pair this iPhone with a computer running Connector.</Text>
+            <CloudSessionButton label="Pair a computer" onPress={() => router.push({
+              pathname: '/(onboarding)/computer', params: { returnTo: 'bots' },
+            })} />
+          </>
+        )}
+        {computers.map(({ bridgeId, computerName }, index) => {
+          const query = queries[index];
+          if (!query) return null;
+          return (
+            <View key={bridgeId} className="gap-2">
+              <Text accessibilityRole="header" className="text-text-hi text-text16">{computerName}</Text>
+              {query.isPending && <Text className="text-text-mid text-text14">Checking Connector…</Text>}
+              {query.error && <Text accessibilityRole="alert" className="text-failed text-text14">{mailboxReadError(query.error)}</Text>}
+              {query.data?.kind === 'modern' && !query.error && (
+                <MailboxJourney mailbox={query.data.mailbox} bridgeId={bridgeId} refreshing={query.isFetching} />
+              )}
+              <CloudSessionButton label={`Refresh ${computerName}`} disabled={query.isFetching} onPress={() => query.refetch()} />
+            </View>
+          );
+        })}
+      </ScrollView>
+    </SafeAreaView>
+  );
+}

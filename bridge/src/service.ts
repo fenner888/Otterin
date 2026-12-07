@@ -3,7 +3,10 @@ import { basename, win32 } from 'node:path';
 import { z } from 'zod';
 
 import { MailboxAccessSameCreatorError, MailboxAccessUnavailableError, type BotMailbox } from './bot-mailbox';
-import { mailboxPhoneRequestSchema, mailboxPhoneStateSchema } from './bot-mailbox-schema';
+import {
+  mailboxMobileRequestSchema, mailboxMobileStateSchema, mailboxStatusResultSchema,
+  mailboxPhoneRequestSchema, mailboxPhoneStateSchema,
+} from './bot-mailbox-schema';
 
 import {
   activityEntrySchema,
@@ -482,7 +485,7 @@ export interface BridgeRequestContext {
 }
 
 export interface BridgeServiceResponse {
-  status: 200 | 400 | 404 | 409 | 429 | 503;
+  status: 200 | 400 | 403 | 404 | 409 | 429 | 503;
   body: unknown;
 }
 
@@ -812,6 +815,8 @@ export class BridgeService {
         : undefined;
     const isSessionListContinuation =
       sessionListBody?.success === true && sessionListBody.data.cursor !== undefined;
+    const isMailboxResult = authorization.request.method === 'bot.mailbox.mobile' &&
+      'action' in authorization.request.body && authorization.request.body.action === 'status.result';
     const deviceLimit =
       isSessionListContinuation
         ? this.rates.sessionListContinuationLimit
@@ -819,7 +824,7 @@ export class BridgeService {
           ? this.rates.sessionListLimit
         : authorization.request.method === 'session.load'
           ? this.rates.sessionLoadLimit
-          : authorization.request.method === 'session.activity' ||
+          : isMailboxResult || authorization.request.method === 'session.activity' ||
               authorization.request.method === 'session.elicitation' ||
               authorization.request.method === 'session.permission'
             ? this.rates.sessionActivityLimit
@@ -832,7 +837,7 @@ export class BridgeService {
       !this.consumeRate(
         isSessionListContinuation
           ? `device:${authorization.request.device.deviceId}:session.list.continuation`
-          : `device:${authorization.request.device.deviceId}:${authorization.request.method}`,
+          : `device:${authorization.request.device.deviceId}:${authorization.request.method}${isMailboxResult ? '.result' : ''}`,
         deviceLimit,
         context.now,
       )
@@ -924,6 +929,24 @@ export class BridgeService {
         return revoked
           ? { status: 200, body: { revoked: true } }
           : { status: 503, body: { error: 'temporarily_unavailable' } };
+      } catch {
+        return { status: 503, body: { error: 'temporarily_unavailable' } };
+      }
+    }
+    if (authorization.request.method === 'bot.mailbox.mobile') {
+      const { device, body } = authorization.request;
+      const mailbox = this.dependencies.mailbox;
+      if (!mailbox) return { status: 404, body: { error: 'not_found' } };
+      try {
+        const command = mailboxMobileRequestSchema.parse(body);
+        if (command.action === 'list') {
+          const view = await mailbox.mobileView(device.deviceId);
+          return { status: 200, body: mailboxMobileStateSchema.parse(view) };
+        }
+        const result = command.action === 'status.request'
+          ? await mailbox.requestStatus(command.grantId, device.deviceId)
+          : mailbox.statusResult(command.nonce, device.deviceId);
+        return { status: 200, body: mailboxStatusResultSchema.parse(result) };
       } catch {
         return { status: 503, body: { error: 'temporarily_unavailable' } };
       }

@@ -1,6 +1,5 @@
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
-import { useMemo } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -20,7 +19,9 @@ import {
   type CloudSession,
 } from '@api/cloudSessions';
 import { useCloudAccess } from '@auth/cloudAccess';
+import { useConnections } from '@auth/ConnectionContext';
 import { CloudSessionButton, CloudSessionHeader } from '@components/sessions/CloudSessionChrome';
+import { useBotMailboxLabels } from '@lib/useBotMailboxLabels';
 import { useTheme } from '@theme/index';
 
 export default function CloudSessionsScreen() {
@@ -28,6 +29,8 @@ export default function CloudSessionsScreen() {
   const { tokens } = useTheme();
   const enabled = useCloudAccess((state) => state.enabled);
   const mappings = useCloudAccess((state) => state.botMappings);
+  const { computers } = useConnections();
+  const findGrantLabel = useBotMailboxLabels(computers ?? [], enabled);
   const query = useInfiniteQuery({
     queryKey: [...cloudQueryKey, 'sessions'],
     queryFn: ({ pageParam, signal }) => listCloudSessions(pageParam, signal),
@@ -39,25 +42,26 @@ export default function CloudSessionsScreen() {
     enabled,
     retry: false,
   });
-  const sections = useMemo(() => {
-    const groups = new Map<string | undefined, CloudSession[]>();
+  const sections = (() => {
+    const groups = new Map<string, { title: string; data: CloudSession[] }>();
     const seen = new Set<string>();
     for (const page of query.data?.pages ?? []) {
       for (const session of page.items) {
         if (seen.has(session.session_id)) continue;
         seen.add(session.session_id);
-        const bot = cloudBotId(session, mappings);
-        const items = groups.get(bot) ?? [];
-        items.push(session);
-        groups.set(bot, items);
+        const grant = findGrantLabel(session);
+        const bot = grant ? undefined : cloudBotId(session, mappings);
+        const key = grant?.key ?? bot ?? '';
+        const group = groups.get(key) ?? {
+          title: grant ? `Bot · ${grant.name}` : bot ? `Bot · ${cloudBotLabel(bot, mappings)}` : 'Cloud',
+          data: [],
+        };
+        group.data.push(session);
+        groups.set(key, group);
       }
     }
-    return Array.from(groups, ([id, data]) => ({
-      key: id ?? '',
-      title: id ? `Bot · ${cloudBotLabel(id, mappings)}` : 'Cloud',
-      data,
-    }));
-  }, [mappings, query.data]);
+    return Array.from(groups, ([key, group]) => ({ key, ...group }));
+  })();
 
   if (!enabled) return null;
 

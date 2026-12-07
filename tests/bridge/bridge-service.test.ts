@@ -307,6 +307,23 @@ describe('authenticated Desktop Bridge service', () => {
     expect((await bridge.handle(signed, context())).status).toBe(404);
   });
 
+  it('discloses a mobile mailbox permission denial only to an authenticated phone', async () => {
+    const mobileView = jest.fn().mockResolvedValue({
+      configured: true, phoneManagement: false, tag: 'mailbox', grants: [], workspaces: [], pending: [],
+    });
+    const bridge = service({ mailbox: { mobileView } as unknown as BotMailbox });
+    const list = { action: 'list' };
+    const denied = envelope('bot.mailbox.mobile', list);
+    expect(await bridge.handle(denied, context())).toEqual({
+      status: 403, body: { error: 'permission_denied' },
+    });
+    expect(await bridge.handle({ ...denied, signature: 'invalid' }, context())).not.toMatchObject({ status: 403 });
+    expect(mobileView).not.toHaveBeenCalled();
+    const granted = envelope('bot.mailbox.mobile', list, ['bridge:health', 'session:create']);
+    expect(await bridge.handle(granted, context())).toMatchObject({ status: 200, body: { configured: true } });
+    expect(mobileView).toHaveBeenCalledWith(DEVICE_ID);
+  });
+
   it.each([
     [new MailboxAccessUnavailableError(), 'mailbox_access_unavailable'],
     [new MailboxAccessSameCreatorError(), 'mailbox_access_same_creator'],
