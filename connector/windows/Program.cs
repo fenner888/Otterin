@@ -321,8 +321,7 @@ internal sealed class ConnectorForm : Form
         WrapContents = false,
         Visible = false,
     };
-    private const string SameBotRequests = "Two requests come from the same Bot; allow them one at a time";
-    private readonly Label mailboxNotice = new() { AutoSize = true, MaximumSize = new Size(490, 0), ForeColor = Color.Firebrick };
+    private readonly Label mailboxNotice = new() { AutoSize = true };
     private readonly FlowLayoutPanel mailboxPanel = new()
     {
         AutoSize = true,
@@ -544,12 +543,6 @@ internal sealed class ConnectorForm : Form
                 if (connectorEvent.Action is "poll_failed" or "reply_failed")
                     mailboxNotice.Text = "Check the mailbox token, organization, and Devin permissions.";
                 break;
-            case "error" when connectorEvent.Code == "mailbox_access_same_creator":
-                mailboxNotice.Text = SameBotRequests;
-                break;
-            case "error" when connectorEvent.Code == "mailbox_access_unavailable":
-                mailboxNotice.Text = "This access request expired or was already decided.";
-                break;
             case "error" when connectorEvent.Code == "mailbox_failed":
                 mailboxNotice.Text = "Could not update the Bot mailbox. Check the fields and try again.";
                 break;
@@ -601,7 +594,6 @@ internal sealed class ConnectorForm : Form
         };
         mailboxPanel.Controls.Add(disconnect);
         mailboxPanel.Controls.Add(new TextBox { Text = mailbox.Tag, ReadOnly = true, Width = 380, AccessibleName = "Mailbox tag" });
-        RenderAccessRequests(mailbox);
         foreach (var grant in mailbox.Grants)
         {
             var scope = mailbox.Workspaces.FirstOrDefault(item => item.Id == grant.WorkspaceId)?.Name ?? "Workspace unavailable";
@@ -657,87 +649,6 @@ internal sealed class ConnectorForm : Form
         mailboxPanel.Controls.Add(new Label { Text = "Expires in days", AutoSize = true });
         mailboxPanel.Controls.Add(days);
         mailboxPanel.Controls.Add(grantButton);
-    }
-
-    private void RenderAccessRequests(ConnectorMailbox mailbox)
-    {
-        var requests = mailbox.AccessRequests ?? [];
-        if (requests.Count == 0) return;
-        var panel = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false };
-        var workspace = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 380, AccessibleName = "Access request workspace" };
-        foreach (var option in mailbox.Workspaces) workspace.Items.Add(option);
-        if (workspace.Items.Count > 0) workspace.SelectedIndex = 0;
-        var status = new CheckBox { Text = "Read workspace status", AutoSize = true, Checked = true };
-        var start = new CheckBox { Text = "Request starts (iPhone approval required)", AutoSize = true };
-        var days = new NumericUpDown { Minimum = 1, Maximum = 30, Value = 1, AccessibleName = "Access grant expiry in days" };
-        var allowAll = new Button { Text = "Allow all", AutoSize = true };
-        var sameBot = new Label { Text = SameBotRequests, AutoSize = true, MaximumSize = new Size(490, 0) };
-        panel.Controls.AddRange([new Label { Text = "Bot access requests", AutoSize = true },
-            workspace, status, start, new Label { Text = "Expires in days", AutoSize = true }, days, allowAll, sameBot]);
-        mailboxPanel.Controls.Add(panel);
-
-        bool Active(MailboxAccessRequest request) => request.ExpiresAt > DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        bool SameCreator(IEnumerable<MailboxAccessRequest> active) =>
-            active.Where(request => request.CreatorGroup.HasValue).GroupBy(request => request.CreatorGroup).Any(group => group.Count() > 1);
-        bool CanAllow() => workspace.SelectedItem is MailboxWorkspace && (status.Checked || start.Checked);
-        object Scope() => new { workspaceId = ((MailboxWorkspace)workspace.SelectedItem!).Id, status = status.Checked, start = start.Checked, durationDays = (int)days.Value };
-        Task SendDecision(object command) => SendCommandAsync(new { version = 1, type = "mailbox_access", command });
-
-        allowAll.Click += async (_, _) =>
-        {
-            var active = requests.Where(Active).ToArray();
-            if (active.Length > 1 && !SameCreator(active) && CanAllow())
-                await SendDecision(new { action = "allow_all_access", requestIds = active.Select(request => request.Id).ToArray(), scope = Scope() });
-        };
-        var cards = requests.Select(request =>
-        {
-            var card = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Margin = new Padding(0, 8, 0, 4) };
-            card.Controls.Add(new Label { Text = $"{request.Name} wants access", AutoSize = true, MaximumSize = new Size(490, 0) });
-            if (request.NameFromBot) card.Controls.Add(new Label { Text = "Name given by the Bot", AutoSize = true });
-            if (request.SessionSuffix is not null && request.CheckedInAt is long time)
-                card.Controls.Add(new Label { Text = $"Session …{request.SessionSuffix} · {DateTimeOffset.FromUnixTimeMilliseconds(time).LocalDateTime:t}", AutoSize = true });
-            if (request.ReplacesGrant) card.Controls.Add(new Label { Text = "Allowing replaces this Bot's current grant", AutoSize = true });
-            var allow = new Button { Text = "Allow", AccessibleName = $"Allow {request.Name}", AutoSize = true };
-            allow.Click += async (_, _) =>
-            {
-                if (Active(request) && CanAllow())
-                    await SendDecision(new { action = "allow_access", requestId = request.Id, scope = Scope() });
-            };
-            var dismiss = new Button { Text = "Dismiss", AccessibleName = $"Dismiss {request.Name}", AutoSize = true };
-            dismiss.Click += async (_, _) =>
-            {
-                if (Active(request)) await SendDecision(new { action = "dismiss_access", requestId = request.Id });
-            };
-            card.Controls.Add(new FlowLayoutPanel { AutoSize = true, Controls = { allow, dismiss } });
-            panel.Controls.Add(card);
-            return (request, card, allow);
-        }).ToArray();
-
-        var timer = new System.Windows.Forms.Timer();
-        void Update()
-        {
-            timer.Stop();
-            var active = requests.Where(Active).ToArray();
-            var sameCreator = SameCreator(active);
-            foreach (var (request, card, allow) in cards)
-            {
-                card.Visible = active.Contains(request);
-                allow.Enabled = CanAllow();
-            }
-            panel.Visible = active.Length > 0;
-            allowAll.Visible = active.Length > 1;
-            allowAll.Enabled = CanAllow() && !sameCreator;
-            sameBot.Visible = sameCreator;
-            if (active.Length == 0) return;
-            timer.Interval = (int)Math.Clamp(active.Min(request => request.ExpiresAt) - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), 1, int.MaxValue);
-            timer.Start();
-        }
-        timer.Tick += (_, _) => Update();
-        panel.Disposed += (_, _) => timer.Dispose();
-        workspace.SelectedIndexChanged += (_, _) => Update();
-        status.CheckedChanged += (_, _) => Update();
-        start.CheckedChanged += (_, _) => Update();
-        Update();
     }
 
     private void RenderQr(string payload)
@@ -1230,19 +1141,6 @@ internal sealed class ConnectorMailbox
     [JsonPropertyName("tag")] public required string Tag { get; init; }
     [JsonPropertyName("workspaces")] public List<MailboxWorkspace> Workspaces { get; init; } = [];
     [JsonPropertyName("grants")] public List<MailboxGrant> Grants { get; init; } = [];
-    [JsonPropertyName("accessRequests")] public List<MailboxAccessRequest>? AccessRequests { get; init; }
-}
-
-internal sealed class MailboxAccessRequest
-{
-    [JsonPropertyName("id")] public required string Id { get; init; }
-    [JsonPropertyName("name")] public required string Name { get; init; }
-    [JsonPropertyName("nameFromBot")] public bool NameFromBot { get; init; }
-    [JsonPropertyName("expiresAt")] public long ExpiresAt { get; init; }
-    [JsonPropertyName("sessionSuffix")] public string? SessionSuffix { get; init; }
-    [JsonPropertyName("checkedInAt")] public long? CheckedInAt { get; init; }
-    [JsonPropertyName("replacesGrant")] public bool ReplacesGrant { get; init; }
-    [JsonPropertyName("creatorGroup")] public int? CreatorGroup { get; init; }
 }
 
 internal sealed class MailboxWorkspace

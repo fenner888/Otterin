@@ -177,14 +177,10 @@ describe('Windows Connector updates', () => {
   });
 });
 
-it('keeps the desktop same-creator reason visible for a blocked or rejected batch', () => {
+it('keeps the Mac same-creator reason visible for a blocked or rejected batch', () => {
   const message = 'Two requests come from the same Bot; allow them one at a time';
   const mac = readFileSync(resolve(__dirname, '../../connector/macos/DevinXConnector.swift'), 'utf8');
-  const windows = readFileSync(resolve(__dirname, '../../connector/windows/Program.cs'), 'utf8');
   expect(mac).toContain(message);
   expect(mac).toContain('.disabled(!canAllow || sameCreator)');
   expect(mac).toMatch(/"mailbox_access_same_creator"\s*\{\s*mailboxNotice = sameBotRequests/);
-  expect(windows).toContain(message);
-  expect(windows).toContain('allowAll.Enabled = CanAllow() && !sameCreator;');
-  expect(windows).toMatch(/"mailbox_access_same_creator":\s*mailboxNotice.Text = SameBotRequests/);
 });
