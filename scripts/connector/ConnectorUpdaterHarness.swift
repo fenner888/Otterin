@@ -54,11 +54,11 @@ struct ConnectorUpdaterHarness {
 
     static func checkRateLimitRetry() async throws {
         let now = Date(timeIntervalSince1970: 1_700_000_000)
-        func retryDate(_ status: Int, _ headers: [String: String] = [:]) -> Date? {
+        func retryDate(_ status: Int, _ headers: [String: String] = [:], body: String? = nil) -> Date? {
             let response = HTTPURLResponse(
                 url: ConnectorUpdater.releaseAPI, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers
             )!
-            return ConnectorUpdater.retryDate(for: response, now: now)
+            return ConnectorUpdater.retryDate(for: response, body: body.map { Data($0.utf8) }, now: now)
         }
 
         precondition(retryDate(403, ["x-ratelimit-remaining": "0", "x-ratelimit-reset": "1700000300"]) ==
@@ -74,6 +74,12 @@ struct ConnectorUpdaterHarness {
             now.addingTimeInterval(60))
         precondition(retryDate(403, ["x-ratelimit-remaining": "12"]) == nil)
         precondition(retryDate(503, ["Retry-After": "20"]) == nil)
+
+        let secondaryLimit = #"{"message":"You have exceeded a secondary RATE LIMIT. Please wait a few minutes before you try again."}"#
+        let quotaRemaining = ["x-ratelimit-remaining": "12", "x-ratelimit-reset": "1700000300"]
+        precondition(retryDate(403, quotaRemaining, body: secondaryLimit) == now.addingTimeInterval(60))
+        precondition(retryDate(403, ["Retry-After": "90"], body: secondaryLimit) == now.addingTimeInterval(90))
+        precondition(retryDate(403, quotaRemaining, body: #"{"message":"Forbidden"}"#) == nil)
 
         let retryAt = Date().addingTimeInterval(0.05)
         try await ConnectorUpdater.waitToRetry(at: retryAt)

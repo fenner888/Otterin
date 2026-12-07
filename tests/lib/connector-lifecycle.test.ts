@@ -40,7 +40,7 @@ describe('macOS Connector lifecycle', () => {
   it('blocks manual requests during a rate limit and rechecks after the retry deadline', () => {
     expect(connectorSource).toContain('guard !isCheckingUpdate, !isInstallingUpdate, updateRetryDate == nil');
     expect(connectorSource).toContain('.disabled(model.updateRetryDate != nil)');
-    expect(connectorSource).toMatch(/ConnectorUpdater\.retryDate\(for: http\)[\s\S]*?scheduleUpdateRetry\(at: retryDate\)/);
+    expect(connectorSource).toMatch(/ConnectorUpdater\.retryDate\(for: http, body: data\)[\s\S]*?scheduleUpdateRetry\(at: retryDate\)/);
     expect(connectorSource).toContain('GitHub has temporarily limited update checks. Connector will retry at');
     expect(connectorSource).toMatch(
       /try await ConnectorUpdater\.waitToRetry\(at: date\)\s+guard let self else \{ return \}\s+self\.updateRetryDate = nil\s+self\.checkForUpdate\(\)/,

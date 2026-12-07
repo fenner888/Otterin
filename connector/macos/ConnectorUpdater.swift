@@ -45,6 +45,10 @@ final class ConnectorUpdateRedirects: NSObject, URLSessionTaskDelegate, Sendable
 }
 
 enum ConnectorUpdater {
+    private struct GitHubErrorResponse: Decodable {
+        let message: String
+    }
+
     static let releaseAPI = URL(string: "https://api.github.com/repos/fenner888/Otterin/releases/latest")!
     static let helperArgument = "--apply-connector-update"
     static let failureArgument = "--connector-update-failed"
@@ -55,11 +59,11 @@ enum ConnectorUpdater {
         "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com",
     ]
 
-    static func retryDate(for response: HTTPURLResponse, now: Date = Date()) -> Date? {
+    static func retryDate(for response: HTTPURLResponse, body: Data?, now: Date = Date()) -> Date? {
         let remaining = response.value(forHTTPHeaderField: "X-RateLimit-Remaining")
         let retryAfter = response.value(forHTTPHeaderField: "Retry-After")
         guard response.statusCode == 429 ||
-            (response.statusCode == 403 && (remaining == "0" || retryAfter != nil))
+            (response.statusCode == 403 && (remaining == "0" || retryAfter != nil || isRateLimitMessage(body)))
         else { return nil }
 
         var deadlines: [Date] = []
@@ -80,6 +84,13 @@ enum ConnectorUpdater {
             deadlines.append(Date(timeIntervalSince1970: TimeInterval(seconds)))
         }
         return deadlines.filter { $0 > now }.max() ?? now.addingTimeInterval(60)
+    }
+
+    private static func isRateLimitMessage(_ body: Data?) -> Bool {
+        guard let body, body.count <= 64_000,
+            let error = try? JSONDecoder().decode(GitHubErrorResponse.self, from: body)
+        else { return false }
+        return error.message.range(of: "rate limit", options: .caseInsensitive) != nil
     }
 
     static func waitToRetry(at date: Date) async throws {

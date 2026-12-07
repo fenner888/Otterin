@@ -161,7 +161,8 @@ private final class ConnectorModel: ObservableObject {
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("DevinX-Connector/\(installedVersion)", forHTTPHeaderField: "User-Agent")
         URLSession.shared.dataTask(with: request) { [weak self] data, response, _ in
-            if let http = response as? HTTPURLResponse, let retryDate = ConnectorUpdater.retryDate(for: http) {
+            if let http = response as? HTTPURLResponse,
+                let retryDate = ConnectorUpdater.retryDate(for: http, body: data) {
                 Task { @MainActor in self?.scheduleUpdateRetry(at: retryDate) }
                 return
             }
