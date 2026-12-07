@@ -5,6 +5,48 @@ const cloudSessionId = id.refine((value) => value.startsWith('devin-'));
 export const mailboxWorkspaceSchema = z.string().regex(/^workspace_[A-Za-z0-9_-]{43}$/);
 const time = z.number().int().nonnegative();
 const requestId = z.string().regex(/^[a-f0-9]{64}$/);
+export const maximumBotAccessRequests = 10;
+export const botDisplayIdSchema = z.string().regex(/^bot-[A-Za-z0-9_-]+$/).max(128);
+const accessRequestSchema = z.object({
+  id: requestId,
+  botId: botDisplayIdSchema,
+  userId: id,
+  cloudSessionId,
+  name: z.string().min(1).max(160),
+  nameFromBot: z.boolean(),
+  expiresAt: time,
+  outcome: z.enum(['pending', 'granted', 'dismissed']),
+}).strict();
+const publicAccessRequestSchema = accessRequestSchema.pick({
+  id: true, name: true, nameFromBot: true, expiresAt: true,
+});
+export const mailboxHelloSchema = z.object({
+  action: z.literal('hello'),
+  botId: botDisplayIdSchema,
+  name: z.string().max(80).optional(),
+}).strict();
+export const mailboxAccessReplySchema = z.union([
+  z.object({ result: z.enum(['pending', 'granted']) }).strict(),
+  z.object({ result: z.literal('refused'), reason: z.literal('dismissed') }).strict(),
+]);
+const durationDays = z.number().int().min(1).max(30);
+const accessScope = z.object({
+  workspaceId: mailboxWorkspaceSchema,
+  status: z.boolean(),
+  start: z.boolean(),
+  durationDays,
+}).strict();
+const accessScopeSchema = accessScope.refine((scope) => scope.status || scope.start);
+export const mailboxAccessCommandSchema = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('allow_access'), requestId, scope: accessScopeSchema }).strict(),
+  z.object({
+    action: z.literal('allow_all_access'),
+    requestIds: z.array(requestId).min(1).max(maximumBotAccessRequests)
+      .refine((ids) => new Set(ids).size === ids.length),
+    scope: accessScopeSchema,
+  }).strict(),
+  z.object({ action: z.literal('dismiss_access'), requestId }).strict(),
+]);
 export const maximumBotGrants = 20;
 export const mailboxCredentialsSchema = z
   .object({
@@ -24,10 +66,7 @@ export const mailboxCredentialsSchema = z
 
 const botGrantScopeSchema = z
   .object({
-    botId: z
-      .string()
-      .regex(/^bot-[A-Za-z0-9_-]+$/)
-      .max(128),
+    botId: botDisplayIdSchema,
     userId: id,
     cloudSessionId,
     workspaceId: mailboxWorkspaceSchema,
@@ -39,7 +78,7 @@ const botGrantScopeSchema = z
 
 export const botGrantInputSchema = botGrantScopeSchema.safeExtend({ expiresAt: time });
 export const phoneBotGrantInputSchema = botGrantScopeSchema.safeExtend({
-  durationDays: z.number().int().min(1).max(30),
+  durationDays,
 });
 
 export const botGrantSchema = botGrantInputSchema.safeExtend({
@@ -60,6 +99,7 @@ export const mailboxStateSchema = z
     retiredRoutes: z.array(retiredRouteSchema).max(maximumBotGrants).optional(),
     processed: processedRequests,
     refused: processedRequests.optional(),
+    accessRequests: z.array(accessRequestSchema).max(1000).optional(),
   })
   .strict();
 
@@ -68,6 +108,7 @@ export const mailboxPhoneCommandSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('grant'), grant: phoneBotGrantInputSchema }).strict(),
   z.object({ action: z.literal('revoke'), userId: id }).strict(),
   z.object({ action: z.literal('decide'), requestId, approve: z.boolean() }).strict(),
+  ...mailboxAccessCommandSchema.options,
 ]);
 
 export const mailboxPublicStateSchema = z
@@ -76,6 +117,7 @@ export const mailboxPublicStateSchema = z
     phoneManagement: z.boolean(),
     tag: id,
     grants: z.array(botGrantInputSchema).max(maximumBotGrants),
+    accessRequests: z.array(publicAccessRequestSchema).max(maximumBotAccessRequests).optional(),
     workspaces: z
       .array(z.object({ id: mailboxWorkspaceSchema, name: z.string().max(160) }))
       .max(25),
@@ -121,3 +163,6 @@ export type BotGrantInput = z.infer<typeof botGrantInputSchema>;
 export type MailboxPhoneCommand = z.infer<typeof mailboxPhoneCommandSchema>;
 export type MailboxPhoneState = z.infer<typeof mailboxPhoneStateSchema>;
 export type MailboxAudit = z.infer<typeof mailboxAuditSchema>;
+export type MailboxAccessCommand = z.infer<typeof mailboxAccessCommandSchema>;
+export type MailboxAccessRequest = z.infer<typeof accessRequestSchema>;
+export type MailboxAccessReply = z.infer<typeof mailboxAccessReplySchema>;

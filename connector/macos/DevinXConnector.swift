@@ -37,12 +37,22 @@ private struct MailboxGrant: Decodable, Identifiable {
     var id: String { userId }
 }
 
+private struct MailboxAccessRequest: Decodable, Identifiable {
+    let id: String
+    let name: String
+    let nameFromBot: Bool
+    let expiresAt: Double
+
+    var expired: Bool { expiresAt <= Date().timeIntervalSince1970 * 1_000 }
+}
+
 private struct ConnectorMailbox: Decodable {
     let configured: Bool
     let phoneManagement: Bool
     let tag: String
     let workspaces: [MailboxWorkspace]
     let grants: [MailboxGrant]
+    let accessRequests: [MailboxAccessRequest]?
 }
 
 private struct ConnectorEvent: Decodable {
@@ -648,6 +658,86 @@ private struct StatusRow: View {
     }
 }
 
+private struct MailboxAccessRequests: View {
+    @ObservedObject var model: ConnectorModel
+    let requests: [MailboxAccessRequest]
+    let workspaces: [MailboxWorkspace]
+    @State private var selectedWorkspace: String?
+    @State private var status = true
+    @State private var start = false
+    @State private var days = 1
+
+    private var workspaceId: String {
+        workspaces.first { $0.id == selectedWorkspace }?.id ?? workspaces.first?.id ?? ""
+    }
+
+    private var scope: [String: Any] {
+        ["workspaceId": workspaceId, "status": status, "start": start, "durationDays": days]
+    }
+
+    private var canAllow: Bool { !workspaceId.isEmpty && (status || start) }
+
+    private func send(_ command: [String: Any]) {
+        model.mailboxCommand("mailbox_access", ["command": command])
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Bot access requests").font(.system(size: 16, weight: .semibold))
+            Text("Grant settings for the requests below").foregroundStyle(.secondary)
+            Picker("Workspace", selection: Binding(get: { workspaceId }, set: { selectedWorkspace = $0 })) {
+                if workspaces.isEmpty { Text("No workspace available").tag("") }
+                ForEach(workspaces) { workspace in
+                    Text("\(workspace.name) · \(workspace.id.suffix(8))").tag(workspace.id)
+                }
+            }
+            Toggle("Read workspace status", isOn: $status)
+            Toggle("Request starts (iPhone approval required)", isOn: $start)
+            Stepper("Expires in \(days) day(s)", value: $days, in: 1...30)
+            if requests.count > 1 {
+                Button("Allow all") {
+                    guard canAllow, !requests.contains(where: \.expired) else { return }
+                    send(["action": "allow_all_access", "requestIds": requests.map(\.id), "scope": scope])
+                }
+                .disabled(!canAllow || requests.contains(where: \.expired))
+            }
+            ForEach(requests) { request in
+                VStack(alignment: .leading, spacing: 8) {
+                    Divider()
+                    HStack(spacing: 10) {
+                        Text(String(request.name.prefix(1)).uppercased())
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(Color.accentColor)
+                            .frame(width: 36, height: 36)
+                            .background(Color.accentColor.opacity(0.12), in: Circle())
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("\(request.name) wants access").font(.system(size: 16, weight: .semibold))
+                            if request.nameFromBot {
+                                Text("Name given by the Bot").foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    HStack {
+                        Button("Allow") {
+                            guard canAllow, !request.expired else { return }
+                            send(["action": "allow_access", "requestId": request.id, "scope": scope])
+                        }
+                        .accessibilityLabel("Allow \(request.name)")
+                        .disabled(!canAllow || request.expired)
+                        Button("Dismiss") {
+                            send(["action": "dismiss_access", "requestId": request.id])
+                        }
+                        .accessibilityLabel("Dismiss \(request.name)")
+                        .disabled(request.expired)
+                    }
+                }
+            }
+        }
+        .font(.system(size: 14))
+    }
+}
+
 private struct MailboxView: View {
     @ObservedObject var model: ConnectorModel
     @State private var pat = ""
@@ -661,6 +751,7 @@ private struct MailboxView: View {
     @State private var status = true
     @State private var start = false
     @State private var disconnecting = false
+    @State private var copiedCheckIn = false
 
     var body: some View {
         GroupBox("Bot mailbox") {
@@ -684,6 +775,18 @@ private struct MailboxView: View {
                                 Button("Disconnect", role: .destructive) { model.mailboxCommand("mailbox_disconnect") }
                             }
                         Text("Mailbox tag: \(mailbox.tag)").textSelection(.enabled)
+                        Button(copiedCheckIn ? "Bot check-in message copied" : "Copy Bot check-in message") {
+                            let instruction = """
+                            In a dedicated Cloud session tagged \(mailbox.tag), post the following as a Devin-authored message, replacing the example Bot ID and name with your own:
+                            OTTERIN_MAILBOX_V1 {"action":"hello","botId":"bot-YOUR-ID","name":"Your name"}
+                            """
+                            NSPasteboard.general.clearContents()
+                            copiedCheckIn = NSPasteboard.general.setString(instruction, forType: .string)
+                        }
+                        if let requests = mailbox.accessRequests, !requests.isEmpty {
+                            Divider()
+                            MailboxAccessRequests(model: model, requests: requests, workspaces: mailbox.workspaces)
+                        }
                         ForEach(mailbox.grants) { grant in
                             VStack(alignment: .leading) {
                                 Text(grant.botId).font(.headline)
@@ -698,27 +801,31 @@ private struct MailboxView: View {
                             }
                         }
                         Divider()
-                        TextField("Bot ID", text: $botId)
-                        TextField("Devin creator user ID", text: $userId)
-                        TextField("Cloud session ID", text: $cloudSessionId)
-                        Picker("Workspace", selection: $workspaceId) {
-                            Text("Choose a workspace").tag("")
-                            ForEach(mailbox.workspaces) { workspace in
-                                Text("\(workspace.name) · \(workspace.id.suffix(8))").tag(workspace.id)
+                        DisclosureGroup("Add manually") {
+                            VStack(alignment: .leading, spacing: 8) {
+                                TextField("Bot ID", text: $botId)
+                                TextField("Devin creator user ID", text: $userId)
+                                TextField("Cloud session ID", text: $cloudSessionId)
+                                Picker("Workspace", selection: $workspaceId) {
+                                    Text("Choose a workspace").tag("")
+                                    ForEach(mailbox.workspaces) { workspace in
+                                        Text("\(workspace.name) · \(workspace.id.suffix(8))").tag(workspace.id)
+                                    }
+                                }
+                                if !workspaceId.isEmpty { Text(workspaceId).font(.caption).textSelection(.enabled) }
+                                Toggle("Read workspace status", isOn: $status)
+                                Toggle("Request starts (iPhone approval required)", isOn: $start)
+                                Stepper("Expires in \(days) day(s)", value: $days, in: 1...30)
+                                Button("Save grant") {
+                                    model.mailboxCommand("mailbox_grant", ["grant": [
+                                        "botId": botId, "userId": userId, "cloudSessionId": cloudSessionId,
+                                        "workspaceId": workspaceId, "status": status, "start": start,
+                                        "expiresAt": Int64(Date().timeIntervalSince1970 * 1_000) + Int64(days) * 86_400_000
+                                    ]])
+                                }
+                                .disabled(botId.isEmpty || userId.isEmpty || cloudSessionId.isEmpty || workspaceId.isEmpty || (!status && !start))
                             }
                         }
-                        if !workspaceId.isEmpty { Text(workspaceId).font(.caption).textSelection(.enabled) }
-                        Toggle("Read workspace status", isOn: $status)
-                        Toggle("Request starts (iPhone approval required)", isOn: $start)
-                        Stepper("Expires in \(days) day(s)", value: $days, in: 1...30)
-                        Button("Save grant") {
-                            model.mailboxCommand("mailbox_grant", ["grant": [
-                                "botId": botId, "userId": userId, "cloudSessionId": cloudSessionId,
-                                "workspaceId": workspaceId, "status": status, "start": start,
-                                "expiresAt": Int64(Date().timeIntervalSince1970 * 1_000) + Int64(days) * 86_400_000
-                            ]])
-                        }
-                        .disabled(botId.isEmpty || userId.isEmpty || cloudSessionId.isEmpty || workspaceId.isEmpty || (!status && !start))
                     }
                 }
                 if let notice = model.mailboxNotice { Text(notice).foregroundStyle(.secondary) }
