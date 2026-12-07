@@ -281,7 +281,7 @@ const toolCallInputSchema = z
       )
       .max(100)
       .optional(),
-    _meta: z.record(z.unknown()).optional(),
+    _meta: z.record(z.string(), z.unknown()).optional(),
   })
   .passthrough();
 
@@ -290,7 +290,7 @@ const toolUpdateInputSchema = z
     status: z.string().max(80).optional(),
     content: z.array(z.unknown()).max(100).optional(),
     rawOutput: z.unknown().optional(),
-    _meta: z.record(z.unknown()).optional(),
+    _meta: z.record(z.string(), z.unknown()).optional(),
   })
   .passthrough();
 

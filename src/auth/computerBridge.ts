@@ -311,7 +311,7 @@ const sessionElicitationResponseBodySchema = z.union([
       sessionId: localSessionIdSchema,
       interactionId: interactionIdSchema,
       action: z.literal('accept'),
-      content: z.record(elicitationValueSchema),
+      content: z.record(z.string(), elicitationValueSchema),
     })
     .strict(),
   z
