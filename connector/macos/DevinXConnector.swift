@@ -1012,7 +1012,6 @@ private struct ConnectorView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .accessibilityLabel("Connector page")
                 .onMoveCommand { direction in
                     guard direction == .left || direction == .right,
                           let index = Page.allCases.firstIndex(of: selectedPage) else { return }
@@ -1347,6 +1346,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         }
         let content = ConnectorView(model: model)
         let hostingController = NSHostingController(rootView: content)
+        // AppKit owns the window bounds; SwiftUI must not replace its minimum size.
+        hostingController.sizingOptions = []
         let window = NSWindow(contentViewController: hostingController)
         window.title = "Otterin Connector"
         window.titleVisibility = .hidden
