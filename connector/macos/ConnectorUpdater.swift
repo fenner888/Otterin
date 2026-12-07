@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import OSLog
 import Security
 
 struct ConnectorRelease: Decodable, Equatable, Sendable {
@@ -29,7 +30,56 @@ struct ConnectorRelease: Decodable, Equatable, Sendable {
 }
 
 enum ConnectorUpdateError: Error {
-    case invalidRelease, invalidDownload, invalidSignature, invalidInstallation, commandFailed
+    case invalidRelease, invalidDownload, invalidSignature, invalidInstallation
+    case commandFailed(code: Int32)
+    case systemCallFailed(errno: Int32)
+}
+
+enum ConnectorUpdateStage: String, Sendable {
+    case release, temporaryDirectory, checksumDownload, imageDownload, checksum
+    case installLocation, mount, signature, gatekeeper, version, staging, unmount
+    case restartHelper, waitForExit, replaceApp, replaceAppPermission, reopenApp, restoreApp
+
+    var failureMessage: String {
+        switch self {
+        case .release: return "This release does not contain a supported Mac update."
+        case .temporaryDirectory: return "Could not create a temporary folder for the update."
+        case .checksumDownload: return "Could not download the update checksum."
+        case .imageDownload: return "Could not download the update disk image."
+        case .checksum: return "The downloaded disk image did not match the release checksum."
+        case .installLocation: return "Connector cannot update from this location. Install it in Applications or in your own Applications folder."
+        case .mount: return "macOS could not open the update disk image."
+        case .signature: return "The new app’s signature could not be verified."
+        case .gatekeeper: return "macOS could not verify the new app with Gatekeeper."
+        case .version: return "The app in the disk image does not match the newer release."
+        case .staging: return "Could not copy the update into the installed app’s folder."
+        case .unmount: return "macOS could not eject the update disk image."
+        case .restartHelper: return "Could not start the process that restarts Connector."
+        case .waitForExit: return "Connector did not quit in time to install the update."
+        case .replaceApp: return "Could not replace the installed app."
+        case .replaceAppPermission: return "macOS denied permission to replace Connector. Quit Connector, then open the update disk image in Finder and drag Connector to Applications."
+        case .reopenApp: return "Could not reopen the new version. The previous app was restored."
+        case .restoreApp: return "Could not restore the previous version. Reinstall Connector from the official release page."
+        }
+    }
+}
+
+struct ConnectorUpdateFailure: Error, Sendable {
+    let stage: ConnectorUpdateStage
+
+    init(_ stage: ConnectorUpdateStage, _ error: Error) {
+        self.stage = stage
+        let cause: String
+        switch error as? ConnectorUpdateError {
+        case .some(.commandFailed(let code)): cause = "command exit status \(code)"
+        case .some(.systemCallFailed(let code)): cause = "errno \(code)"
+        default:
+            let nsError = error as NSError
+            cause = "\(nsError.domain) code \(nsError.code)"
+        }
+        Logger(subsystem: "com.devinx.connector", category: "Update")
+            .error("Install update failed at \(stage.rawValue, privacy: .public): \(cause, privacy: .public)")
+    }
 }
 
 final class ConnectorUpdateRedirects: NSObject, URLSessionTaskDelegate, Sendable {
@@ -58,6 +108,25 @@ enum ConnectorUpdater {
     private static let downloadHosts = [
         "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com",
     ]
+
+    static func stage<T>(_ stage: ConnectorUpdateStage, _ operation: () throws -> T) throws -> T {
+        do { return try operation() }
+        catch {
+            if stage == .replaceApp,
+                case .some(.systemCallFailed(let code)) = error as? ConnectorUpdateError,
+                code == EACCES || code == EPERM {
+                throw ConnectorUpdateFailure(.replaceAppPermission, error)
+            }
+            throw ConnectorUpdateFailure(stage, error)
+        }
+    }
+
+    static func restartFailureMessage(_ arguments: [String]) -> String? {
+        guard let index = arguments.firstIndex(of: failureArgument) else { return nil }
+        let next = arguments.index(after: index)
+        return (next < arguments.endIndex ? ConnectorUpdateStage(rawValue: arguments[next]) : nil)?
+            .failureMessage ?? "Could not finish installing the update."
+    }
 
     static func retryDate(for response: HTTPURLResponse, body: Data?, now: Date = Date()) -> Date? {
         let remaining = response.value(forHTTPHeaderField: "X-RateLimit-Remaining")
@@ -153,7 +222,12 @@ enum ConnectorUpdater {
             components.fragment == nil
     }
 
-    static func download(_ asset: ConnectorRelease.Asset, into directory: URL) async throws -> URL {
+    static func download(_ asset: ConnectorRelease.Asset, into directory: URL, stage: ConnectorUpdateStage) async throws -> URL {
+        do { return try await downloadAsset(asset, into: directory) }
+        catch { throw ConnectorUpdateFailure(stage, error) }
+    }
+
+    private static func downloadAsset(_ asset: ConnectorRelease.Asset, into directory: URL) async throws -> URL {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpShouldSetCookies = false
         configuration.urlCredentialStorage = nil
@@ -221,41 +295,55 @@ enum ConnectorUpdater {
     }
 
     private static func verifyApp(_ candidate: URL, replacing installed: URL, expectedVersion: String) throws {
-        guard candidate.path == candidate.resolvingSymlinksInPath().path,
-            let current = applicationVersion(installed), isNewer(expectedVersion, than: current)
-        else { throw ConnectorUpdateError.invalidInstallation }
-        let requirement = try signatureRequirement(for: installed)
-        try run("/usr/bin/codesign", ["--verify", "--deep", "--strict", candidate.path])
-        try run("/usr/bin/codesign", ["--verify", "--strict", "-R", requirement, candidate.path])
-        try run("/usr/sbin/spctl", ["--assess", "--type", "execute", candidate.path])
-        guard Bundle(url: candidate)?.bundleIdentifier == Bundle.main.bundleIdentifier,
-            applicationVersion(candidate) == expectedVersion
-        else { throw ConnectorUpdateError.invalidSignature }
+        try stage(.version) {
+            guard let current = applicationVersion(installed), isNewer(expectedVersion, than: current)
+            else { throw ConnectorUpdateError.invalidInstallation }
+        }
+        try stage(.signature) {
+            guard candidate.path == candidate.resolvingSymlinksInPath().path else {
+                throw ConnectorUpdateError.invalidSignature
+            }
+            let requirement = try signatureRequirement(for: installed)
+            try run("/usr/bin/codesign", ["--verify", "--deep", "--strict", candidate.path])
+            try run("/usr/bin/codesign", ["--verify", "--strict", "-R", requirement, candidate.path])
+            guard Bundle(url: candidate)?.bundleIdentifier == Bundle.main.bundleIdentifier else {
+                throw ConnectorUpdateError.invalidSignature
+            }
+        }
+        try stage(.gatekeeper) {
+            try run("/usr/sbin/spctl", ["--assess", "--type", "execute", candidate.path])
+        }
+        try stage(.version) {
+            guard applicationVersion(candidate) == expectedVersion
+            else { throw ConnectorUpdateError.invalidInstallation }
+        }
     }
 
     static func prepare(dmg: URL, checksum: URL, workspace: URL, version: String) throws -> URL {
         #if !arch(arm64)
-        throw ConnectorUpdateError.invalidInstallation
+        throw ConnectorUpdateFailure(.installLocation, ConnectorUpdateError.invalidInstallation)
         #else
-        try verifyChecksum(of: dmg, sidecar: checksum)
-        let installed = try installedApp()
+        try stage(.checksum) { try verifyChecksum(of: dmg, sidecar: checksum) }
+        let installed = try stage(.installLocation) { try installedApp() }
         let mount = workspace.appendingPathComponent("mounted", isDirectory: true)
-        try FileManager.default.createDirectory(at: mount, withIntermediateDirectories: false)
+        try stage(.mount) { try FileManager.default.createDirectory(at: mount, withIntermediateDirectories: false) }
         // Resolve /var and other macOS system aliases before checking for candidate symlinks.
         let resolvedMount = mount.resolvingSymlinksInPath()
-        try run("/usr/bin/hdiutil", ["attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", resolvedMount.path, dmg.path])
+        try stage(.mount) {
+            try run("/usr/bin/hdiutil", ["attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", resolvedMount.path, dmg.path])
+        }
         var mounted = true
         defer {
             if mounted { try? run("/usr/bin/hdiutil", ["detach", resolvedMount.path]) }
         }
         let candidate = resolvedMount.appendingPathComponent(stagedAppName)
         try verifyApp(candidate, replacing: installed, expectedVersion: version)
-        let staging = try privateDirectory(in: installed.deletingLastPathComponent())
+        let staging = try stage(.staging) { try privateDirectory(in: installed.deletingLastPathComponent()) }
         do {
             let staged = staging.appendingPathComponent(stagedAppName)
-            try FileManager.default.copyItem(at: candidate, to: staged)
+            try stage(.staging) { try FileManager.default.copyItem(at: candidate, to: staged) }
             try verifyApp(staged, replacing: installed, expectedVersion: version)
-            try run("/usr/bin/hdiutil", ["detach", resolvedMount.path])
+            try stage(.unmount) { try run("/usr/bin/hdiutil", ["detach", resolvedMount.path]) }
             mounted = false
             return staging
         } catch {
@@ -266,17 +354,19 @@ enum ConnectorUpdater {
     }
 
     static func launchHelper(staging: URL, version: String) throws {
-        guard let executable = Bundle.main.executableURL else { throw ConnectorUpdateError.invalidInstallation }
-        let process = makeProcess(executable, [helperArgument, String(getpid()), staging.lastPathComponent, version])
-        try process.run()
+        try stage(.restartHelper) {
+            guard let executable = Bundle.main.executableURL else { throw ConnectorUpdateError.invalidInstallation }
+            let process = makeProcess(executable, [helperArgument, String(getpid()), staging.lastPathComponent, version])
+            try process.run()
+        }
     }
 
     static func apply(arguments: [String]) {
         guard arguments.count == 3, let parent = Int32(arguments[0]), parent > 1,
             arguments[1].hasPrefix(stagingPrefix),
-            UUID(uuidString: String(arguments[1].dropFirst(stagingPrefix.count))) != nil,
-            let installed = try? installedApp()
+            UUID(uuidString: String(arguments[1].dropFirst(stagingPrefix.count))) != nil
         else { return }
+        guard let installed = try? stage(.installLocation, { try installedApp() }) else { return }
         let staging = installed.deletingLastPathComponent().appendingPathComponent(arguments[1])
         guard staging.path == staging.resolvingSymlinksInPath().path else { return }
         let candidate = staging.appendingPathComponent(stagedAppName)
@@ -285,6 +375,7 @@ enum ConnectorUpdater {
             Thread.sleep(forTimeInterval: 0.1)
         }
         guard kill(parent, 0) == -1 && errno == ESRCH else {
+            _ = ConnectorUpdateFailure(.waitForExit, ConnectorUpdateError.invalidInstallation)
             try? FileManager.default.removeItem(at: staging)
             return
         }
@@ -294,25 +385,26 @@ enum ConnectorUpdater {
         }
         do {
             try verifyApp(candidate, replacing: installed, expectedVersion: arguments[2])
-            try swap(installed, candidate)
+            try stage(.replaceApp) { try swap(installed, candidate) }
             do {
-                try run("/usr/bin/open", ["-n", "-a", installed.path])
+                try stage(.reopenApp) { try run("/usr/bin/open", ["-n", "-a", installed.path]) }
             } catch {
                 preserveBackup = true
-                try swap(installed, candidate)
+                try stage(.restoreApp) { try swap(installed, candidate) }
                 preserveBackup = false
                 throw error
             }
         } catch {
             if !preserveBackup {
-                try? run("/usr/bin/open", ["-n", "-a", installed.path, "--args", failureArgument])
+                let reason = (error as? ConnectorUpdateFailure)?.stage.rawValue ?? ""
+                try? run("/usr/bin/open", ["-n", "-a", installed.path, "--args", failureArgument, reason])
             }
         }
     }
 
     private static func swap(_ first: URL, _ second: URL) throws {
         guard renameatx_np(AT_FDCWD, first.path, AT_FDCWD, second.path, UInt32(RENAME_SWAP)) == 0 else {
-            throw ConnectorUpdateError.invalidInstallation
+            throw ConnectorUpdateError.systemCallFailed(errno: errno)
         }
     }
 
@@ -330,6 +422,6 @@ enum ConnectorUpdater {
         let process = makeProcess(URL(fileURLWithPath: executable), arguments)
         try process.run()
         process.waitUntilExit()
-        guard process.terminationStatus == 0 else { throw ConnectorUpdateError.commandFailed }
+        guard process.terminationStatus == 0 else { throw ConnectorUpdateError.commandFailed(code: process.terminationStatus) }
     }
 }

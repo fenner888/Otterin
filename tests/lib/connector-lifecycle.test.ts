@@ -30,7 +30,7 @@ describe('macOS Connector lifecycle', () => {
     expect(connectorSource).toContain('Could not check for updates.');
     expect(connectorSource).toContain('You are up to date.');
     expect(connectorSource).toContain('Button("Install update") { model.installUpdate() }');
-    expect(connectorSource).toMatch(/if model\.updateInstallFailed \{[\s\S]*?Button\("Open release page"\)/);
+    expect(connectorSource).toMatch(/if let failure = model\.updateInstallFailure \{\s*Text\(failure\)[\s\S]*?Button\("Open release page"\)/);
     expect(connectorSource).toContain('Your pairing is kept');
   });
 
