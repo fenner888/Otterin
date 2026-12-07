@@ -299,13 +299,15 @@ internal sealed class ConnectorForm : Form
     private const string SetupGuide =
         "https://github.com/fenner888/Otterin/blob/main/docs/devinx-connector.md";
     private readonly Label statusLabel = new() { AutoSize = true, Font = new Font("Segoe UI", 18, FontStyle.Bold) };
-    private readonly Label detailLabel = new() { AutoSize = true, ForeColor = Color.DimGray };
+    private readonly Label detailLabel = new() { AutoSize = true, ForeColor = Color.DimGray, Margin = new Padding(0, 8, 0, 4) };
     private readonly PictureBox qrImage = new()
     {
-        Width = 360,
-        Height = 360,
+        Width = 280,
+        Height = 280,
         BackColor = Color.White,
         SizeMode = PictureBoxSizeMode.Zoom,
+        AccessibleName = "iPhone pairing code",
+        TabStop = false,
     };
     private readonly Button regenerateButton = new() { Text = "Generate new code", AutoSize = true };
     private readonly CheckBox launchAtLogin = new() { Text = "Open Otterin Connector when I sign in", AutoSize = true };
@@ -324,7 +326,7 @@ internal sealed class ConnectorForm : Form
         WrapContents = false,
         Visible = false,
     };
-    private readonly Label mailboxNotice = new() { AutoSize = true };
+    private readonly Label mailboxNotice = new() { AutoSize = true, AccessibleRole = AccessibleRole.Alert };
     private readonly FlowLayoutPanel mailboxPanel = new()
     {
         AutoSize = true,
@@ -355,36 +357,94 @@ internal sealed class ConnectorForm : Form
     private bool showingPairedNotice;
     private StoreContext? storeContext;
     private IReadOnlyList<StorePackageUpdate> availableUpdates = [];
+    private readonly ConnectorPage localPage = new();
+    private readonly ConnectorPage botPage = new();
+    private readonly ConnectorPage settingsPage = new();
+    private readonly List<Button> navigationButtons = [];
+    private readonly List<Image> brandImages = [];
 
     public ConnectorForm()
     {
+        AutoScaleMode = AutoScaleMode.Dpi;
         Text = "Otterin Connector";
-        Width = 620;
-        Height = 860;
-        MinimumSize = new Size(560, 700);
+        Width = 700;
+        Height = 900;
+        MinimumSize = new Size(620, 700);
         StartPosition = FormStartPosition.CenterScreen;
-        Font = new Font("Segoe UI", 10);
+        Font = new Font("Segoe UI", 11);
+        BackColor = ConnectorTheme.Canvas;
+        ForeColor = ConnectorTheme.Text;
+        Icon = ConnectorTheme.LoadIcon();
 
-        var heading = new Label
+        var shell = new TableLayoutPanel
         {
-            Text = "Otterin Connector",
-            AutoSize = true,
-            Font = new Font("Segoe UI", 24, FontStyle.Bold),
-            Margin = new Padding(0, 0, 0, 8),
+            Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Margin = Padding.Empty,
         };
-        var privacy = new Label
+        shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        shell.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        shell.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        shell.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        shell.Controls.Add(CreateBrandHeader(), 0, 0);
+        var navigation = new FlowLayoutPanel
         {
-            Text = "Tailscale provides the private route. Connector verifies every iPhone request. Devin credentials stay on this PC.",
-            AutoSize = true,
-            MaximumSize = new Size(520, 0),
-            ForeColor = Color.DimGray,
-            Margin = new Padding(0, 0, 0, 18),
+            Dock = DockStyle.Fill, AutoSize = true, WrapContents = false,
+            Padding = new Padding(24, 0, 24, 8), Margin = Padding.Empty,
         };
+        var pageHost = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
+        var pages = new[] { localPage, botPage, settingsPage };
+        var names = new[] { "This PC", "Bot access", "Settings" };
+        for (var index = 0; index < pages.Length; index++)
+        {
+            var pageIndex = index;
+            var button = new Button { Text = names[index], AutoSize = true, AccessibleName = names[index] };
+            button.Click += (_, _) => SelectPage(pageIndex);
+            navigationButtons.Add(button);
+            navigation.Controls.Add(button);
+            pages[index].Visible = index == 0;
+            pageHost.Controls.Add(pages[index]);
+        }
+        shell.Controls.Add(navigation, 0, 1);
+        shell.Controls.Add(pageHost, 0, 2);
+
+        var connection = new ConnectorCard();
+        connection.Controls.Add(ConnectorTheme.Caption("LOCAL CONNECTION"));
+        connection.Controls.Add(statusLabel);
+        connection.Controls.Add(detailLabel);
+        localPage.Controls.Add(connection);
+
+        var pairing = new ConnectorCard();
+        pairing.Controls.Add(ConnectorTheme.Heading("Pair your iPhone"));
+        pairing.Controls.Add(ConnectorTheme.Caption("Scan this code with Otterin on your iPhone. Approve the connection here, then choose what it may do."));
+        pairing.Controls.Add(qrImage);
+        pairing.Controls.Add(regenerateButton);
+        localPage.Controls.Add(pairing);
+        localPage.Controls.Add(devicesTitle);
+        localPage.Controls.Add(devicesList);
+        localPage.Controls.Add(ConnectorTheme.Caption("Private through Tailscale. Every iPhone request is verified. Your Devin credentials stay on this PC."));
+
+        var mailbox = new ConnectorCard();
+        mailbox.Controls.Add(ConnectorTheme.Heading("Bot access"));
+        mailbox.Controls.Add(ConnectorTheme.Caption("Let trusted Bots reach this PC. You choose the workspace, actions and expiry. Access stays off until you enable it."));
+        var refreshMailbox = new Button { Text = "Refresh mailbox and workspaces", AutoSize = true };
+        refreshMailbox.Click += async (_, _) =>
+            await SendCommandAsync(new { version = 1, type = "mailbox_list", accessRequestDetails = true });
+        mailbox.Controls.Add(refreshMailbox);
+        mailbox.Controls.Add(mailboxNotice);
+        mailbox.Controls.Add(mailboxPanel);
+        botPage.Controls.Add(mailbox);
+
+        var startup = new ConnectorCard();
+        startup.Controls.Add(ConnectorTheme.Heading("Make yourself at home"));
+        startup.Controls.Add(launchAtLogin);
+        startup.Controls.Add(ConnectorTheme.Caption("Closing the window keeps Connector in the notification area. Choose Quit there to disconnect."));
+        settingsPage.Controls.Add(startup);
         var supportActions = new FlowLayoutPanel
         {
             AutoSize = true,
             FlowDirection = FlowDirection.LeftToRight,
-            Margin = new Padding(0, 14, 0, 0),
+            WrapContents = true,
+            Margin = Padding.Empty,
+            MaximumSize = new Size(500, 0),
         };
         supportActions.Controls.Add(releasesButton);
         supportActions.Controls.Add(checkUpdatesButton);
@@ -394,33 +454,15 @@ internal sealed class ConnectorForm : Form
         checkUpdatesButton.Visible = usesStoreUpdates;
         releasesButton.Visible = !usesStoreUpdates;
 
-        var content = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            FlowDirection = FlowDirection.TopDown,
-            WrapContents = false,
-            AutoScroll = true,
-            Padding = new Padding(28),
-        };
-        content.Controls.Add(heading);
-        content.Controls.Add(statusLabel);
-        content.Controls.Add(detailLabel);
-        content.Controls.Add(privacy);
-        content.Controls.Add(qrImage);
-        content.Controls.Add(regenerateButton);
-        content.Controls.Add(devicesTitle);
-        content.Controls.Add(devicesList);
-        content.Controls.Add(new Label { Text = "Bot mailbox", AutoSize = true, Margin = new Padding(0, 18, 0, 4) });
-        var refreshMailbox = new Button { Text = "Refresh mailbox and workspaces", AutoSize = true };
-        refreshMailbox.Click += async (_, _) =>
-            await SendCommandAsync(new { version = 1, type = "mailbox_list", accessRequestDetails = true });
-        content.Controls.Add(refreshMailbox);
-        content.Controls.Add(mailboxNotice);
-        content.Controls.Add(mailboxPanel);
-        content.Controls.Add(launchAtLogin);
-        content.Controls.Add(supportActions);
-        content.Controls.Add(updateStatusLabel);
-        Controls.Add(content);
+        var support = new ConnectorCard();
+        support.Controls.Add(ConnectorTheme.Heading("Updates & help"));
+        support.Controls.Add(supportActions);
+        support.Controls.Add(updateStatusLabel);
+        settingsPage.Controls.Add(support);
+        Controls.Add(shell);
+        ConnectorTheme.Apply(this);
+        ConnectorTheme.StyleButton(regenerateButton, primary: true);
+        SelectPage(0);
 
         regenerateButton.Click += async (_, _) =>
         {
@@ -445,9 +487,70 @@ internal sealed class ConnectorForm : Form
         menu.Items.Add("Open Otterin Connector", null, (_, _) => RestoreWindow());
         menu.Items.Add("Quit Otterin Connector", null, async (_, _) => await ExitAsync());
         trayIcon.ContextMenuStrip = menu;
-        trayIcon.Icon = SystemIcons.Application;
+        trayIcon.Icon = Icon;
         trayIcon.DoubleClick += (_, _) => RestoreWindow();
         SetStatus("Starting…", "Checking Tailscale and Devin for Terminal");
+    }
+
+    private Control CreateBrandHeader()
+    {
+        var header = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, RowCount = 1,
+            Padding = new Padding(24, 20, 24, 16), Margin = Padding.Empty,
+        };
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 104));
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        var otter = ConnectorTheme.LoadImage("icon-welcome.png");
+        var wordmark = ConnectorTheme.LoadImage(ConnectorTheme.Canvas.GetBrightness() > 0.5f
+            ? "wordmark-onlight.png" : "wordmark-transparent.png");
+        brandImages.AddRange([otter, wordmark]);
+        header.Controls.Add(new PictureBox
+        {
+            Image = otter, Size = new Size(88, 88), SizeMode = PictureBoxSizeMode.Zoom,
+            TabStop = false, AccessibleName = "Otterin otter", Margin = Padding.Empty,
+        }, 0, 0);
+        var copy = new FlowLayoutPanel
+        {
+            AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false,
+            Dock = DockStyle.Fill, Margin = Padding.Empty,
+        };
+        copy.Controls.Add(new PictureBox
+        {
+            Image = wordmark, Size = new Size(164, 36), SizeMode = PictureBoxSizeMode.Zoom,
+            TabStop = false, AccessibleName = "Otterin", Margin = new Padding(0, 0, 0, 4),
+        });
+        copy.Controls.Add(new Label
+        {
+            Text = "Connector", AutoSize = true, Font = new Font("Segoe UI", 14, FontStyle.Bold),
+            Margin = Padding.Empty,
+        });
+        copy.Controls.Add(ConnectorTheme.Caption("Your PC. Your sessions. Within reach."));
+        header.Controls.Add(copy, 1, 0);
+        return header;
+    }
+
+    private void SelectPage(int index)
+    {
+        var pages = new[] { localPage, botPage, settingsPage };
+        for (var current = 0; current < pages.Length; current++)
+        {
+            pages[current].Visible = current == index;
+            ConnectorTheme.StyleButton(navigationButtons[current], primary: current == index);
+            navigationButtons[current].AccessibleDescription = current == index ? "Current page" : "Open page";
+        }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            trayIcon.Dispose();
+            qrImage.Image?.Dispose();
+            foreach (var image in brandImages) image.Dispose();
+            Icon?.Dispose();
+        }
+        base.Dispose(disposing);
     }
 
     private async Task StartRuntimeAsync()
@@ -578,11 +681,15 @@ internal sealed class ConnectorForm : Form
     private void ShowMailboxError(string message)
     {
         mailboxNotice.Text = message;
-        if (mailboxNotice.Parent is ScrollableControl content) content.ScrollControlIntoView(mailboxNotice);
+        SelectPage(1);
+        botPage.ScrollControlIntoView(mailboxNotice);
     }
 
     private void RenderMailbox(ConnectorMailbox mailbox)
     {
+        navigationButtons[1].Text = mailbox.AccessRequests.Count > 0
+            ? $"Bot access ({mailbox.AccessRequests.Count})" : "Bot access";
+        navigationButtons[1].AccessibleName = navigationButtons[1].Text;
         mailboxNotice.Text = "";
         while (mailboxPanel.Controls.Count > 0) mailboxPanel.Controls[0].Dispose();
         mailboxPanel.Controls.Add(new Label { Text = mailbox.Configured ? "Enabled" : "Off", AutoSize = true });
@@ -646,7 +753,7 @@ internal sealed class ConnectorForm : Form
 
     private void RenderMailboxAccessRequests(ConnectorMailbox mailbox)
     {
-        var panel = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true };
+        var panel = new ConnectorCard();
         var workspaces = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 380, AccessibleName = "Workspace for access requests" };
         foreach (var workspace in mailbox.Workspaces) workspaces.Items.Add(workspace);
         var selected = mailbox.Workspaces.FindIndex(workspace => workspace.Id == accessWorkspaceId);
@@ -702,8 +809,7 @@ internal sealed class ConnectorForm : Form
             heading.Controls.Add(new Label
             {
                 Text = StringInfo.GetNextTextElement(request.Name).ToUpperInvariant(), Size = new Size(32, 32),
-                TextAlign = ContentAlignment.MiddleCenter, ForeColor = SystemColors.HighlightText,
-                BackColor = SystemColors.Highlight, UseMnemonic = false,
+                TextAlign = ContentAlignment.MiddleCenter, Tag = "avatar", UseMnemonic = false,
             });
             heading.Controls.Add(new Label
             {
@@ -943,17 +1049,14 @@ internal sealed class ConnectorForm : Form
     private FlowLayoutPanel CreateDeviceCard(ConnectorDevice device)
     {
         var isActive = device.Status == "active";
-        var card = new FlowLayoutPanel
+        var card = new ConnectorCard
         {
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            BorderStyle = BorderStyle.FixedSingle,
             FlowDirection = FlowDirection.TopDown,
             WrapContents = false,
-            Padding = new Padding(10),
+            Padding = new Padding(20),
             Margin = new Padding(0, 0, 0, 10),
-            MinimumSize = new Size(480, 0),
-            MaximumSize = new Size(480, 0),
         };
         var nameLabel = new Label
         {
