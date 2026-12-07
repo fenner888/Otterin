@@ -1,8 +1,8 @@
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
-import { useEffect, useRef, useState } from 'react';
+import { type PropsWithChildren, useEffect, useRef, useState } from 'react';
 import { Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 
 import {
   cloudBotId,
@@ -18,6 +18,16 @@ import { useTheme } from '@theme/index';
 
 const closedStatuses = new Set(['exit', 'error', 'terminated', 'expired']);
 const expiredStatusDetails = new Set(['expired', 'contract_expired']);
+
+function HandoffSafeArea({ children }: PropsWithChildren) {
+  return (
+    <SafeAreaProvider>
+      <SafeAreaView className="flex-1 bg-surface0" accessibilityViewIsModal>
+        {children}
+      </SafeAreaView>
+    </SafeAreaProvider>
+  );
+}
 
 export function ComputerHandoffSheet({
   workspaceName,
@@ -106,7 +116,7 @@ export function ComputerHandoffSheet({
 
   return (
     <Modal visible animationType="slide" onRequestClose={close}>
-      <SafeAreaView className="flex-1 bg-surface0" accessibilityViewIsModal>
+      <HandoffSafeArea>
         <ScrollView contentContainerClassName="gap-3 px-5 py-4" keyboardShouldPersistTaps="handled">
           <Text accessibilityRole="header" className="text-text-hi text-text20">
             Hand off to Cloud
@@ -250,7 +260,7 @@ export function ComputerHandoffSheet({
           </View>
         </ScrollView>
         <PrivacyShield />
-      </SafeAreaView>
+      </HandoffSafeArea>
     </Modal>
   );
 }

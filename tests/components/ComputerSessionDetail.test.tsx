@@ -26,6 +26,8 @@ type MockSessionDetailData = {
 };
 let mockQueryClient: QueryClient;
 let mockSessionWorkspaceName: string | undefined = 'DevinX';
+let mockComputerName = 'My Mac';
+let mockCanPrompt = true;
 let mockSessionMessages: MockHistoryMessage[] = [];
 let mockRouteParameters: { started?: string; continuing?: string } = {};
 let mockPromptError: Error | null = null;
@@ -132,7 +134,7 @@ jest.mock('../../src/api/bridge/queries', () => ({
       capabilities: {
         sessionList: true,
         sessionLoad: true,
-        sessionPrompt: true,
+        sessionPrompt: mockCanPrompt,
       },
     },
   }),
@@ -193,7 +195,7 @@ jest.mock('../../src/auth/ConnectionContext', () => ({
     computers: [
       {
         bridgeId: 'bridge_1234567890',
-        computerName: 'My Mac',
+        computerName: mockComputerName,
         transportKind: 'tailscale_vpn',
         permissions: ['bridge:health', 'session:metadata:read'],
       },
@@ -254,6 +256,8 @@ describe('Computer session detail', () => {
     };
     mockQueryClient = new QueryClient();
     mockSessionWorkspaceName = 'DevinX';
+    mockComputerName = 'My Mac';
+    mockCanPrompt = true;
     mockSessionMessages = [
       { sequence: 1, source: 'user', text: 'Do the tasks.' },
       { sequence: 2, source: 'devin', text: 'Ready.' },
@@ -270,6 +274,18 @@ describe('Computer session detail', () => {
 
   afterEach(() => {
     jest.useRealTimers();
+  });
+
+  it('lets a long computer name truncate without shrinking the Read only badge', () => {
+    mockComputerName = 'ip-172-16-4-2.us-west-2.compute.internal';
+    mockCanPrompt = false;
+    const screen = render(<ComputerSessionDetailScreen />);
+
+    expect(screen.getByText(mockComputerName)).toHaveProp('numberOfLines', 1);
+    expect(screen.getByText(mockComputerName).props.className).toMatch(/\bshrink\b/);
+    expect(
+      screen.getByRole('button', { name: 'Read only. Show permissions' }).props.className,
+    ).toMatch(/\bshrink-0\b/);
   });
 
   it('polls and renders new Devin history while activity is active and not steering', async () => {
