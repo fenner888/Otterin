@@ -40,7 +40,7 @@ enum ConnectorUpdateStage: String, Sendable {
     case installLocation, mount, signature, gatekeeper, version, staging, unmount
     case restartHelper, waitForExit, replaceApp, replaceAppPermission, reopenApp, restoreApp
 
-    var failureMessage: String {
+    func failureMessage(installDirectory: URL = Bundle.main.bundleURL.deletingLastPathComponent()) -> String {
         switch self {
         case .release: return "This release does not contain a supported Mac update."
         case .temporaryDirectory: return "Could not create a temporary folder for the update."
@@ -57,7 +57,7 @@ enum ConnectorUpdateStage: String, Sendable {
         case .restartHelper: return "Could not start the process that restarts Connector."
         case .waitForExit: return "Connector did not quit in time to install the update."
         case .replaceApp: return "Could not replace the installed app."
-        case .replaceAppPermission: return "macOS denied permission to replace Connector. Quit Connector, then open the update disk image in Finder and drag Connector to Applications."
+        case .replaceAppPermission: return "macOS denied permission to replace Connector. Quit Connector, then open the update disk image in Finder and drag Connector to its current folder: \(installDirectory.path)."
         case .reopenApp: return "Could not reopen the new version. The previous app was restored."
         case .restoreApp: return "Could not restore the previous version. Reinstall Connector from the official release page."
         }
@@ -125,7 +125,7 @@ enum ConnectorUpdater {
         guard let index = arguments.firstIndex(of: failureArgument) else { return nil }
         let next = arguments.index(after: index)
         return (next < arguments.endIndex ? ConnectorUpdateStage(rawValue: arguments[next]) : nil)?
-            .failureMessage ?? "Could not finish installing the update."
+            .failureMessage() ?? "Could not finish installing the update."
     }
 
     static func retryDate(for response: HTTPURLResponse, body: Data?, now: Date = Date()) -> Date? {

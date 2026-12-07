@@ -260,7 +260,7 @@ private final class ConnectorModel: ObservableObject {
                 NSApplication.shared.terminate(nil)
             } catch {
                 isInstallingUpdate = false
-                updateInstallFailure = (error as? ConnectorUpdateFailure)?.stage.failureMessage
+                updateInstallFailure = (error as? ConnectorUpdateFailure)?.stage.failureMessage()
                     ?? "Could not finish installing the update."
                 updateInstallMessage = nil
             }

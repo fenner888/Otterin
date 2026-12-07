@@ -73,9 +73,12 @@ struct ConnectorUpdaterHarness {
         let failureArgument = ConnectorUpdater.failureArgument
         precondition(ConnectorUpdater.restartFailureMessage(["Connector"]) == nil)
         precondition(ConnectorUpdater.restartFailureMessage(["Connector", failureArgument, "replaceAppPermission"]) ==
-            ConnectorUpdateStage.replaceAppPermission.failureMessage)
+            ConnectorUpdateStage.replaceAppPermission.failureMessage())
         precondition(ConnectorUpdater.restartFailureMessage(["Connector", failureArgument, "unrecognized"]) ==
             "Could not finish installing the update.")
+        let homeApplications = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications")
+        let message = ConnectorUpdateStage.replaceAppPermission.failureMessage(installDirectory: homeApplications)
+        precondition(message.hasSuffix("its current folder: \(homeApplications.path)."))
     }
 
     static func checkRateLimitRetry() async throws {
