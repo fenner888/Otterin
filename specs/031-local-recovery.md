@@ -60,9 +60,10 @@ now returns -32015 for a session already open in another process.
 
 ### Connector 0.1.9 compatibility correction
 
-- Review and allow schemas 16–19 only. Schema 17 adds separate subagent
-  heads; schemas 18/19 add auxiliary tool-call metadata and FTS search without
-  changing the queried session or message-node columns. Continue reading
+- Review and allow schemas 16–21 only. Schema 17 adds separate subagent
+  heads; schemas 18/19 add auxiliary tool-call metadata and FTS search; schemas
+  20/21 add `live_row_times` and `session_window_tools`. None changes the queried
+  session or message-node columns. Continue reading
   exclusively `sessions.main_chain_id`, never subagent chains, tools, reasoning
   or metadata. Preserve read-only SQL, owner/permissions, column checks, bounds
   and per-iPhone content authorization.
