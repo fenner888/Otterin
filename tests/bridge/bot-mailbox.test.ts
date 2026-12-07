@@ -467,6 +467,30 @@ describe('shared Bot mailbox', () => {
     },
   );
 
+  it('refuses a queued start as expired when saving another grant prunes its grant', async () => {
+    const f = await fixture();
+    await f.enable();
+    const expiresAt = NOW + 60_000;
+    await f.mailbox.grant({ ...f.grant, expiresAt });
+    f.setTime(NOW + 20_000);
+    f.setMessages(f.message('start', { prompt: 'Do not run' }));
+    await f.mailbox.poll();
+    expect((await f.mailbox.view()).pending).toHaveLength(1);
+
+    f.setTime(expiresAt);
+    await f.mailbox.grant({
+      ...f.grant,
+      botId: 'bot-other',
+      userId: 'service-user-other',
+      cloudSessionId: 'devin-other',
+    });
+
+    expect(f.replies).toEqual([refusal('expired')]);
+    expect(f.audit).toHaveBeenCalledWith('refused_expired');
+    expect((await f.mailbox.view()).pending).toEqual([]);
+    expect(f.createSession).not.toHaveBeenCalled();
+  });
+
   it('requires the desktop opt-in for phone grant edits and clears state on disconnect', async () => {
     const f = await fixture();
     await f.enable();

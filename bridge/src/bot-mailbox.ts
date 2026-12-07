@@ -79,6 +79,7 @@ type Pending = MailboxPhoneState['pending'][number] & {
   sessionId: string;
   workspaceId: string;
   grantRevision: string;
+  grantExpiresAt: number;
 };
 type RefusalReason = z.infer<typeof mailboxRefusalSchema>['reason'];
 type RetiredRoute = NonNullable<MailboxState['retiredRoutes']>[number];
@@ -520,6 +521,7 @@ export class BotMailbox {
         prompt: request.prompt,
         expiresAt,
         grantRevision: grant.revision,
+        grantExpiresAt: grant.expiresAt,
       });
       this.audit('start_requested');
       return;
@@ -611,10 +613,10 @@ export class BotMailbox {
       if (pending.expiresAt > this.now() && grant?.revision === pending.grantRevision &&
         grant.expiresAt > this.now()) continue;
       this.pending.delete(id);
-      await this.refuse(pending.sessionId, revision,
-        pending.expiresAt <= this.now() ||
-        (grant?.revision === pending.grantRevision && grant.expiresAt <= this.now())
-          ? 'expired' : 'revoked',
+      await this.refuse(
+        pending.sessionId,
+        revision,
+        Math.min(pending.expiresAt, pending.grantExpiresAt) <= this.now() ? 'expired' : 'revoked',
       );
     }
   }
