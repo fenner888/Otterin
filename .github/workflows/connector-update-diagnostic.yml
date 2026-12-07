@@ -1,0 +1,42 @@
+name: Connector updater release reproduction
+on:
+  push:
+    branches:
+      - devin/1796671823-connector-update-diagnostic
+permissions:
+  contents: read
+jobs:
+  reproduce:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Exercise published 0.1.19 updater against 0.1.20
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          export REPRO_ROOT="$(cd "$work" && pwd -P)"
+          work="$REPRO_ROOT"
+          trap 'hdiutil detach "$work/old" >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
+          uname -m
+          mkdir "$work/old"
+          curl -fsSL --retry 2 https://github.com/fenner888/Otterin/releases/download/connector-v0.1.19/Otterin-Connector-0.1.19-macos-arm64.dmg -o "$work/old.dmg"
+          hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$work/old" "$work/old.dmg"
+          ditto "$work/old/Otterin Connector.app" "$work/Otterin Connector.app"
+          hdiutil detach "$work/old"
+          curl -fsSL --retry 2 -H "Authorization: Bearer ${{ github.token }}" https://api.github.com/repos/fenner888/Otterin/releases/tags/connector-v0.1.20 -o "$work/release.json"
+          git show connector-v0.1.19:connector/macos/ConnectorUpdater.swift > "$work/Original.swift"
+          python3 - "$work" <<'PY'
+          import pathlib, sys
+          work = pathlib.Path(sys.argv[1])
+          source = (work / "Original.swift").read_text()
+          source = source.replace("Bundle.main.bundleURL.standardizedFileURL", 'URL(fileURLWithPath: ProcessInfo.processInfo.environment["REPRO_ROOT"]!).appendingPathComponent("Otterin Connector.app").standardizedFileURL')
+          source = source.replace("Bundle.main.bundleIdentifier", "Bundle(url: installed)?.bundleIdentifier")
+          source = source.replace("        try process.run()\n        process.waitUntilExit()", '        print("RUN", executable, arguments)\n        process.standardOutput = FileHandle.standardOutput\n        process.standardError = FileHandle.standardError\n        try process.run()\n        process.waitUntilExit()\n        print("EXIT", process.terminationStatus)')
+          source = source.replace("        defer { try? FileManager.default.removeItem(at: temporary) }", '        print("DOWNLOAD", asset.name, (response as? HTTPURLResponse)?.statusCode ?? -1, response.url?.host ?? "-", FileManager.default.fileExists(atPath: temporary.path), (try? temporary.resourceValues(forKeys: [.fileSizeKey]).fileSize) as Any)\n        defer { try? FileManager.default.removeItem(at: temporary) }')
+          source = source.replace("        guard candidate.path == candidate.resolvingSymlinksInPath().path,", '        print("VERIFY", candidate.path, candidate.resolvingSymlinksInPath().path, applicationVersion(installed) as Any)\n        guard candidate.path == candidate.resolvingSymlinksInPath().path,')
+          (work / "Updater.swift").write_text(source)
+          PY
+          xcrun swiftc -parse-as-library "$work/Updater.swift" scripts/connector/PublishedUpdateDiagnostic.swift -o "$work/probe"
+          "$work/probe"
