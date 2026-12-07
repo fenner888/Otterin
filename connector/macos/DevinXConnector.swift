@@ -955,6 +955,7 @@ private struct MailboxView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(6)
         }
+        .onAppear { phoneManagement = model.mailbox?.phoneManagement ?? false }
         .onChange(of: model.mailbox?.phoneManagement) { value in phoneManagement = value ?? false }
     }
 }
