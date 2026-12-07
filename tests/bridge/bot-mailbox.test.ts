@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 
-import { BotMailbox, MailboxAccessUnavailableError } from '../../bridge/src/bot-mailbox';
+import { BotMailbox, MailboxAccessSameCreatorError, MailboxAccessUnavailableError } from '../../bridge/src/bot-mailbox';
 import { maximumBotGrants } from '../../bridge/src/bot-mailbox-schema';
 import { encodeConnectorEvent, parseConnectorCommand } from '../../bridge/src/connector-ipc';
 import type { SessionDiscoveryAdapter } from '../../bridge/src/service';
@@ -296,7 +296,7 @@ describe('shared Bot mailbox', () => {
     const [request] = (await f.mailbox.publicView()).accessRequests;
     expect(request).toEqual({
       id: expect.any(String), name: 'Fra nkie', nameFromBot: true, expiresAt: NOW + 300_000,
-      sessionSuffix: SESSION.slice(-8), checkedInAt: NOW, replacesGrant: false,
+      sessionSuffix: SESSION.slice(-8), checkedInAt: NOW, replacesGrant: false, creatorGroup: 0,
     });
     expect(f.replies).toEqual([MARKER + '{"result":"pending"}']);
     expect(f.listSessions).not.toHaveBeenCalled();
@@ -342,10 +342,11 @@ describe('shared Bot mailbox', () => {
     const initial = await f.mailbox.phoneCommand({ action: 'list' }, 'phone');
     expect(initial.accessRequests?.map(({ name }) => name)).toEqual(['Amber', 'Birch']);
     const [amberRequest, birchRequest] = initial.accessRequests!;
+    expect(initial.accessRequests?.map(({ creatorGroup }) => creatorGroup)).toEqual([0, 0]);
     const scope = { workspaceId: f.grant.workspaceId, durationDays: 1, status: true, start: false };
     await expect(f.mailbox.phoneCommand({
       action: 'allow_all_access', requestIds: [amberRequest!.id, birchRequest!.id], scope,
-    }, 'phone')).rejects.toThrow();
+    }, 'phone')).rejects.toBeInstanceOf(MailboxAccessSameCreatorError);
     const allowed = await f.mailbox.phoneCommand({
       action: 'allow_access', requestId: amberRequest!.id, scope,
     }, 'phone');
@@ -424,6 +425,7 @@ describe('shared Bot mailbox', () => {
     expect(state.accessRequests?.map(({ name, nameFromBot }) => [name, nameFromBot])).toEqual(
       sessionIds.map((_, i) => [`Title ${i}`, false]),
     );
+    expect(state.accessRequests?.map(({ creatorGroup }) => creatorGroup)).toEqual([0, 1, 2, 3, 4]);
     const ids = state.accessRequests!.map(({ id }) => id);
     await f.mailbox.phoneCommand({ action: 'dismiss_access', requestId: ids[0]! }, 'phone');
     const allow = {

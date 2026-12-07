@@ -14,6 +14,8 @@ import {
 } from '../../bridge/src/bot-mailbox-schema';
 import { PrivacyShield } from './PrivacyShield';
 
+const sameBotRequests = 'Two requests come from the same Bot; allow them one at a time';
+
 function MailboxSafeArea({ children }: PropsWithChildren) {
   return (
     <SafeAreaProvider>
@@ -49,6 +51,8 @@ function AccessRequests({
   }, [mailbox.accessRequests]);
   const expired = (expiresAt: number) => expiresAt <= Date.now();
   const requests = mailbox.accessRequests?.filter(({ expiresAt }) => !expired(expiresAt)) ?? [];
+  const creators = requests.flatMap(({ creatorGroup }) => creatorGroup === undefined ? [] : [creatorGroup]);
+  const sameCreator = new Set(creators).size !== creators.length;
   if (!requests.length) return null;
   const workspace = mailbox.workspaces.find(({ id }) => id === workspaceId) ?? mailbox.workspaces[0];
   const scope = {
@@ -96,12 +100,13 @@ function AccessRequests({
           {requests.length > 1 && (
             <MailboxButton
               label="Allow all"
-              disabled={controlsDisabled || requests.some(({ expiresAt }) => expired(expiresAt))}
+              disabled={controlsDisabled || sameCreator || requests.some(({ expiresAt }) => expired(expiresAt))}
               onPress={() => {
-                if (all.success && !requests.some(({ expiresAt }) => expired(expiresAt))) send(all.data);
+                if (all.success && !sameCreator && !requests.some(({ expiresAt }) => expired(expiresAt))) send(all.data);
               }}
             />
           )}
+          {sameCreator && <Text className="text-text-mid text-text14">{sameBotRequests}</Text>}
         </View>
       )}
       {requests.map((request) => (
@@ -220,8 +225,13 @@ function MailboxSheet({ computer, close }: { computer: PairedComputerSummary; cl
     try {
       setMailbox(await requestBotMailbox(computer.bridgeId, command));
     } catch (cause) {
-      if (cause instanceof ComputerBridgeError && cause.code === 'mailbox_access_unavailable') {
+      if (cause instanceof ComputerBridgeError &&
+        (cause.code === 'mailbox_access_unavailable' || cause.code === 'mailbox_access_same_creator')) {
         setError(cause.message);
+        return;
+      }
+      if (command.action === 'allow_access' || command.action === 'allow_all_access' || command.action === 'dismiss_access') {
+        setError('Could not update the Bot access request. Refresh and try again.');
         return;
       }
       setMailbox(undefined);
@@ -269,6 +279,11 @@ function MailboxSheet({ computer, close }: { computer: PairedComputerSummary; cl
             disabled={busy}
             onPress={() => send({ action: 'list' })}
           />
+          {error && (
+            <Text accessibilityRole="alert" className="text-failed text-text14">
+              {error}
+            </Text>
+          )}
           {!mailbox?.configured && (
             <Text className="text-text-mid text-text14">
               Enable the mailbox in Connector on your Mac or PC. Refresh here to load the grants and
@@ -434,11 +449,6 @@ function MailboxSheet({ computer, close }: { computer: PairedComputerSummary; cl
                 </Text>
               )}
             </>
-          )}
-          {error && (
-            <Text accessibilityRole="alert" className="text-failed text-text14">
-              {error}
-            </Text>
           )}
         </ScrollView>
         <PrivacyShield />

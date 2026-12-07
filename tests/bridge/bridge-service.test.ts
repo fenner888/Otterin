@@ -11,7 +11,7 @@ import {
   type AcpSessionPage,
   type AcpSessionTurn,
 } from '../../bridge/src/acp';
-import { MailboxAccessUnavailableError, type BotMailbox } from '../../bridge/src/bot-mailbox';
+import { MailboxAccessSameCreatorError, MailboxAccessUnavailableError, type BotMailbox } from '../../bridge/src/bot-mailbox';
 import type { DevinCreateOptions } from '../../bridge/src/devin-session-store';
 import { FixedWindowRateLimiter } from '../../bridge/src/rate-limit';
 import { InMemoryReplayGuard } from '../../bridge/src/replay';
@@ -307,13 +307,16 @@ describe('authenticated Desktop Bridge service', () => {
     expect((await bridge.handle(signed, context())).status).toBe(404);
   });
 
-  it('reports stale access decisions as a mailbox conflict to the signed phone', async () => {
-    const phoneCommand = jest.fn().mockRejectedValue(new MailboxAccessUnavailableError());
+  it.each([
+    [new MailboxAccessUnavailableError(), 'mailbox_access_unavailable'],
+    [new MailboxAccessSameCreatorError(), 'mailbox_access_same_creator'],
+  ])('reports access decision failure %p as a mailbox conflict to the signed phone', async (error, code) => {
+    const phoneCommand = jest.fn().mockRejectedValue(error);
     const bridge = service({ mailbox: { phoneCommand } as unknown as BotMailbox });
     const decision = { action: 'dismiss_access', requestId: 'a'.repeat(64) };
     expect(await bridge.handle(envelope(
       'bot.mailbox', decision, ['bridge:health', 'session:create'],
-    ), context())).toEqual({ status: 409, body: { error: 'mailbox_access_unavailable' } });
+    ), context())).toEqual({ status: 409, body: { error: code } });
     expect(phoneCommand).toHaveBeenCalledWith(decision, DEVICE_ID);
   });
 

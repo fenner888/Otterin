@@ -23,6 +23,7 @@ const publicAccessRequestSchema = accessRequestSchema.pick({
   sessionSuffix: id.max(8).optional(),
   checkedInAt: time.optional(),
   replacesGrant: z.boolean().optional(),
+  creatorGroup: z.number().int().min(0).max(maximumBotAccessRequests - 1).optional(),
 });
 export const mailboxHelloSchema = z.object({
   action: z.literal('hello'),

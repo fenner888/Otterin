@@ -61,6 +61,7 @@ const connectorErrorCodeSchema = z.enum([
   'unsupported_platform',
   'mailbox_failed',
   'mailbox_access_unavailable',
+  'mailbox_access_same_creator',
 ]);
 
 export const connectorEventSchema = z.discriminatedUnion('type', [

@@ -2,7 +2,7 @@ import { basename, win32 } from 'node:path';
 
 import { z } from 'zod';
 
-import { MailboxAccessUnavailableError, type BotMailbox } from './bot-mailbox';
+import { MailboxAccessSameCreatorError, MailboxAccessUnavailableError, type BotMailbox } from './bot-mailbox';
 import { mailboxPhoneCommandSchema, mailboxPhoneStateSchema } from './bot-mailbox-schema';
 
 import {
@@ -937,6 +937,9 @@ export class BridgeService {
       } catch (error) {
         if (error instanceof MailboxAccessUnavailableError) {
           return { status: 409, body: { error: 'mailbox_access_unavailable' } };
+        }
+        if (error instanceof MailboxAccessSameCreatorError) {
+          return { status: 409, body: { error: 'mailbox_access_same_creator' } };
         }
         return { status: 503, body: { error: 'temporarily_unavailable' } };
       }

@@ -8,6 +8,7 @@ import SwiftUI
 private let ipcVersion = 1
 private let keychainService = "com.devinx.desktop-bridge"
 private let keychainAccount = "bridge-state-v1"
+private let sameBotRequests = "Two requests come from the same Bot; allow them one at a time"
 
 private struct ConnectorDevice: Decodable, Identifiable {
     let deviceId: String
@@ -45,6 +46,7 @@ private struct MailboxAccessRequest: Decodable, Identifiable {
     let sessionSuffix: String?
     let checkedInAt: Double?
     let replacesGrant: Bool?
+    let creatorGroup: Int?
 
     var expiry: Date { Date(timeIntervalSince1970: expiresAt / 1_000) }
     var expired: Bool { expiry <= Date() }
@@ -550,6 +552,10 @@ private final class ConnectorModel: ObservableObject {
                 mailboxNotice = "Check the mailbox token, organization, and Devin permissions."
             }
         case "error":
+            if event.code == "mailbox_access_same_creator" {
+                mailboxNotice = sameBotRequests
+                return
+            }
             if event.code == "mailbox_access_unavailable" {
                 mailboxNotice = "This access request expired or was already decided."
                 return
@@ -700,7 +706,9 @@ private struct MailboxAccessRequests: View {
     }
 
     private func requestList(_ active: [MailboxAccessRequest]) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let creators = active.compactMap(\.creatorGroup)
+        let sameCreator = Set(creators).count != creators.count
+        return VStack(alignment: .leading, spacing: 12) {
             Text("Bot access requests").font(.system(size: 16, weight: .semibold))
             Text("Grant settings for the requests below").foregroundStyle(.secondary)
             Picker("Workspace", selection: Binding(get: { workspaceId }, set: { selectedWorkspace = $0 })) {
@@ -714,10 +722,11 @@ private struct MailboxAccessRequests: View {
             Stepper("Expires in \(days) day(s)", value: $days, in: 1...30)
             if active.count > 1 {
                 Button("Allow all") {
-                    guard canAllow, !active.contains(where: \.expired) else { return }
+                    guard canAllow, !sameCreator, !active.contains(where: \.expired) else { return }
                     send(["action": "allow_all_access", "requestIds": active.map(\.id), "scope": scope])
                 }
-                .disabled(!canAllow)
+                .disabled(!canAllow || sameCreator)
+                if sameCreator { Text(sameBotRequests).foregroundStyle(.secondary) }
             }
             ForEach(active) { request in
                 VStack(alignment: .leading, spacing: 8) {
@@ -784,6 +793,7 @@ private struct MailboxView: View {
         GroupBox("Bot mailbox") {
             VStack(alignment: .leading, spacing: 8) {
                 Button("Refresh mailbox and workspaces") { model.mailboxCommand("mailbox_list") }
+                if let notice = model.mailboxNotice { Text(notice).foregroundStyle(.red) }
                 if let mailbox = model.mailbox {
                     Text(mailbox.configured ? "Enabled" : "Off")
                     TextField("Devin organization ID", text: $orgId)
@@ -854,7 +864,6 @@ private struct MailboxView: View {
                         }
                     }
                 }
-                if let notice = model.mailboxNotice { Text(notice).foregroundStyle(.secondary) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(6)

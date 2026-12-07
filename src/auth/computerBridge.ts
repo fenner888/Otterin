@@ -605,6 +605,7 @@ export type ComputerBridgeErrorCode =
   | 'invalid_request'
   | 'invalid_response'
   | 'mailbox_access_unavailable'
+  | 'mailbox_access_same_creator'
   | 'too_many_sessions';
 
 export class ComputerBridgeError extends Error {
@@ -690,6 +691,12 @@ function publicResponseError(
       return new ComputerBridgeError(
         'This access request expired or was already decided.',
         'mailbox_access_unavailable',
+      );
+    }
+    if (method === 'bot.mailbox' && body.error === 'mailbox_access_same_creator') {
+      return new ComputerBridgeError(
+        'Two requests come from the same Bot; allow them one at a time',
+        'mailbox_access_same_creator',
       );
     }
     if (body.error === 'auto_approve_unavailable') {

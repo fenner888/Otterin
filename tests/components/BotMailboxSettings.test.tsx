@@ -6,7 +6,7 @@ import { requestBotMailbox } from '@auth/computerBridge';
 import { BotMailboxSettings } from '@components/BotMailboxSettings';
 import { confirmAction } from '@lib/confirm';
 
-jest.mock('@auth/computerBridge', () => ({ requestBotMailbox: jest.fn() }));
+jest.mock('@auth/computerBridge', () => ({ requestBotMailbox: jest.fn(), ComputerBridgeError: class extends Error {} }));
 jest.mock('@lib/confirm', () => ({ confirmAction: jest.fn() }));
 jest.mock('@components/PrivacyShield', () => ({ PrivacyShield: () => null }));
 jest.mock('react-native-safe-area-context', () => ({
@@ -40,11 +40,14 @@ it('distinguishes same-name requests, warns about replacement, and removes each 
       accessRequests: [
         {
           id: '1'.repeat(64), name: 'Frankie', nameFromBot: true, expiresAt: now + 1_000,
-          sessionSuffix: 'first123', checkedInAt: now - 299_000, replacesGrant: true,
+          sessionSuffix: 'first123', checkedInAt: now - 299_000, replacesGrant: true, creatorGroup: 0,
         },
         {
           id: '2'.repeat(64), name: 'Frankie', nameFromBot: true, expiresAt: now + 2_000,
-          sessionSuffix: 'second12', checkedInAt: now - 298_000,
+          sessionSuffix: 'second12', checkedInAt: now - 298_000, creatorGroup: 0,
+        },
+        {
+          id: '3'.repeat(64), name: 'Other Bot', nameFromBot: true, expiresAt: now + 2_000, creatorGroup: 1,
         },
       ],
     });
@@ -57,13 +60,19 @@ it('distinguishes same-name requests, warns about replacement, and removes each 
     expect(screen.getByText(/^Session …first123 · /)).toBeTruthy();
     expect(screen.getByText(/^Session …second12 · /)).toBeTruthy();
     expect(screen.getByText("Allowing replaces this Bot's current grant")).toBeTruthy();
+    expect(screen.getByText('Two requests come from the same Bot; allow them one at a time')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Allow all' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Allow Other Bot' })).toBeEnabled();
     act(() => { jest.advanceTimersByTime(1_000); });
     expect(screen.queryByText(/^Session …first123 · /)).toBeNull();
     expect(screen.getByText(/^Session …second12 · /)).toBeTruthy();
-    expect(screen.queryByText('Allow all')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Allow all' })).toBeEnabled();
+    command.mockRejectedValueOnce(new Error('Rejected'));
+    await act(async () => fireEvent.press(screen.getByRole('button', { name: 'Allow all' })));
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not update the Bot access request. Refresh and try again.');
     act(() => { jest.advanceTimersByTime(1_000); });
     expect(screen.queryByText('Frankie wants access')).toBeNull();
-    expect(command).toHaveBeenCalledTimes(1);
+    expect(command).toHaveBeenCalledTimes(2);
   } finally {
     jest.mocked(requestBotMailbox).mockReset();
     jest.useRealTimers();

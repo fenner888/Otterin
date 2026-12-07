@@ -31,6 +31,7 @@ const maximumGrantMs = 30 * dayMs;
 const maximumReplyBytes = 4 * 1024 * 1024;
 const marker = 'OTTERIN_MAILBOX_V1 ';
 export class MailboxAccessUnavailableError extends Error {}
+export class MailboxAccessSameCreatorError extends Error {}
 
 const cloudId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 const cloudSession = z.object({
@@ -290,16 +291,19 @@ export class BotMailbox {
     const { credentials, grants } = state;
     const options = credentials ? await this.workspaceOptions() : [];
     const now = this.now();
+    const requests = pendingAccess(state, now);
+    const creators = Array.from(new Set(requests.map(({ userId }) => userId)));
     return {
       configured: Boolean(credentials),
       phoneManagement: Boolean(credentials?.phoneManagement),
       tag: this.tag,
-      accessRequests: pendingAccess(state, now)
+      accessRequests: requests
         .map(({ id, name, nameFromBot, expiresAt, userId, cloudSessionId }) => ({
           id, name, nameFromBot, expiresAt,
           sessionSuffix: cloudSessionId.slice(-8),
           checkedInAt: Math.max(0, expiresAt - freshnessMs),
           replacesGrant: grants.some((grant) => grant.userId === userId && grant.expiresAt > now),
+          creatorGroup: creators.indexOf(userId),
         })),
       grants: grants.map(
         ({ botId, userId, cloudSessionId, workspaceId, status, start, expiresAt }) => ({
@@ -404,7 +408,9 @@ export class BotMailbox {
         }
         let next = state;
         if (scope) {
-          if (new Set(requests.map(({ userId }) => userId)).size !== requests.length) return;
+          if (new Set(requests.map(({ userId }) => userId)).size !== requests.length) {
+            throw new MailboxAccessSameCreatorError('Two requests come from the same Bot; allow them one at a time');
+          }
           const { durationDays, ...grantScope } = scope;
           for (const { botId, cloudSessionId, userId } of requests) {
             const grant = withGrant(next, {
