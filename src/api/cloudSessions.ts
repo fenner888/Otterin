@@ -54,7 +54,7 @@ const messagePageSchema = pageSchema(cloudMessageSchema);
 
 export type CloudSession = z.infer<typeof cloudSessionSchema>;
 
-function parseReply<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, data: unknown): T {
+function parseReply<T extends z.ZodType>(schema: T, data: unknown): z.output<T> {
   const result = schema.safeParse(data);
   if (!result.success) throw new Error('Devin returned an unexpected response.');
   return result.data;

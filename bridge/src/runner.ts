@@ -813,12 +813,16 @@ export class DesktopBridgeRunner {
       allowSessionContent: boolean;
       allowSessionPrompt: boolean;
       allowSessionCreate: boolean;
+      allowSessionAutoApprove?: boolean;
     },
   ): Promise<boolean> {
     const devices = this.devices;
     if (!devices || this.stopped) return false;
     const current = devices.get(deviceId) as DeviceSummary | undefined;
     if (!current || current.status !== 'active') return false;
+    const allowSessionAutoApprove =
+      options.allowSessionAutoApprove ??
+      current.permissions.includes('session:auto-approve:configure');
     return devices.updatePermissions(deviceId, {
       permissions: [
         'bridge:health',
@@ -826,6 +830,7 @@ export class DesktopBridgeRunner {
         ...(options.allowSessionContent ? (['session:content:read'] as const) : []),
         ...(options.allowSessionPrompt ? (['session:prompt:send'] as const) : []),
         ...(options.allowSessionCreate ? (['session:create'] as const) : []),
+        ...(allowSessionAutoApprove ? (['session:auto-approve:configure'] as const) : []),
       ],
     });
   }

@@ -362,7 +362,8 @@ export default function ComputerSessionDetailScreen() {
   const cancel = useCancelComputerSession(bridgeId, sessionId);
   const autoApproveKey = `${bridgeId}:${sessionId}`;
   const autoApproveEnabled = autoApproveSessions[autoApproveKey] === true;
-  const autoApproveSupported = bridgeFeatures.data?.autoApprove === true;
+  const autoApproveSupported =
+    bridgeFeatures.data?.autoApprove === true && bridgeFeatures.data.autoApproveGranted === true;
   const historyRefreshIntervalMs = localRefreshIntervals(pollingMode).history;
   const canPrompt = Boolean(access.data?.capabilities.sessionPrompt);
   const awaiting =

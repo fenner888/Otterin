@@ -643,6 +643,7 @@ export function createScreenshotFixtureData(now = Date.now()) {
       permissionPrompts: true,
       sessionCancel: true,
       autoApprove: true,
+      autoApproveGranted: true,
     },
     presentation: {
       messageTimestamps: true,

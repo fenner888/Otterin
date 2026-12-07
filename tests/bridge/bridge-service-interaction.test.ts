@@ -174,6 +174,18 @@ describe('Bridge service interaction compatibility', () => {
     });
     await expect(
       bridge.handle(envelope('bridge.features', { interaction: true }), context),
+    ).resolves.toMatchObject({
+      status: 200,
+      body: { autoApprove: false, autoApproveGranted: false },
+    });
+    await expect(
+      bridge.handle(
+        envelope('bridge.features', { interaction: true }, [
+          'bridge:health',
+          'session:auto-approve:configure',
+        ]),
+        context,
+      ),
     ).resolves.toEqual({
       status: 200,
       body: {
@@ -182,6 +194,7 @@ describe('Bridge service interaction compatibility', () => {
         permissionPrompts: true,
         sessionCancel: true,
         autoApprove: true,
+        autoApproveGranted: true,
       },
     });
   });
