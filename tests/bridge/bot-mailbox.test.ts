@@ -14,6 +14,7 @@ const ORG = 'org-test';
 const PAT = ['cog', 'fake_mailbox'].join('_');
 const NOW = 1_800_000_000_000;
 const MARKER = 'OTTERIN_MAILBOX_V1 ';
+const refusal = (reason: string) => MARKER + JSON.stringify({ result: 'refused', reason });
 
 async function fixture(path = '/Users/tester/workspace') {
   let stored: string | null = null;
@@ -255,14 +256,14 @@ describe('shared Bot mailbox', () => {
     expect((await f.repository.loadOrCreate()).mailbox).toBeUndefined();
   });
 
-  it('does not make network requests without configuration or a live grant', async () => {
+  it('does not poll without configuration or a live or recently retired route', async () => {
     const f = await fixture();
     await f.mailbox.poll();
     await f.mailbox.configure(f.credentials);
     f.fetchCloud.mockClear();
     await f.mailbox.poll();
     await f.mailbox.grant(f.grant);
-    f.setTime(f.grant.expiresAt);
+    f.setTime(f.grant.expiresAt + 5 * 60_000);
     await f.mailbox.poll();
     expect(f.fetchCloud).not.toHaveBeenCalled();
   });
@@ -296,40 +297,89 @@ describe('shared Bot mailbox', () => {
     },
   );
 
-  it('ignores malformed payloads, user messages and requests outside their action or workspace grant', async () => {
+  it('refuses out-of-scope actions and workspaces once, but ignores malformed payloads and chatter', async () => {
     const f = await fixture();
     await f.enable();
     await f.mailbox.grant({ ...f.grant, start: false });
     f.setTime(NOW + 20_000);
     f.setMessages(
       f.message('status', {}, 'user'),
-      f.message('status', { workspaceId: `workspace_${'Z'.repeat(43)}` }),
+      { ...f.message('status', { workspaceId: `workspace_${'Z'.repeat(43)}` }), event_id: 'workspace' },
       f.message('status', { sessionId: 'arbitrary-local-session' }),
-      f.message('start', { prompt: 'start outside grant' }),
+      { ...f.message('start', { prompt: 'start outside grant' }), event_id: 'action' },
       { ...f.message(), message: MARKER + 'not JSON' },
       { ...f.message(), created_at: NOW - 1 },
+      { ...f.message(), message: 'Non-mailbox chatter' },
+      { ...f.message(), message: refusal('out_of_scope') },
     );
     await f.mailbox.poll();
+    await f.mailbox.poll();
     expect(f.listSessions).not.toHaveBeenCalled();
-    expect(f.replies).toEqual([]);
+    expect(f.createSession).not.toHaveBeenCalled();
+    expect(f.replies).toEqual([refusal('out_of_scope'), refusal('out_of_scope')]);
+    expect(f.audit.mock.calls.filter(([event]) => event === 'refused_out_of_scope')).toHaveLength(2);
     expect((await f.mailbox.view()).pending).toEqual([]);
     f.setMessages({ ...f.message(), source: 'other' });
     await expect(f.mailbox.poll()).rejects.toThrow();
     expect(f.listSessions).not.toHaveBeenCalled();
   });
 
-  it('ignores untagged, wrong-organization, wrong-session and unmapped-creator sessions', async () => {
+  it('ignores untagged, wrong-organization and wrong-session sessions', async () => {
     const f = await fixture();
     await f.enable();
     f.setSessions(
       f.session({ org_id: 'org-other' }),
       f.session({ tags: [] }),
-      f.session({ user_id: 'user-other', bot_id: f.grant.botId }),
       f.session({ session_id: 'devin-other' }),
     );
     await f.mailbox.poll();
     expect(f.fetchCloud).toHaveBeenCalledTimes(1);
     expect(f.listSessions).not.toHaveBeenCalled();
+  });
+
+  it('refuses an unmapped creator only in an explicitly monitored session', async () => {
+    const f = await fixture();
+    await f.enable();
+    f.setSessions(f.session({ user_id: 'user-other', bot_id: f.grant.botId }));
+    f.setMessages(f.message());
+    await f.mailbox.poll();
+    await f.mailbox.poll();
+    expect(f.replies).toEqual([refusal('unknown_bot')]);
+    expect(f.audit).toHaveBeenCalledWith('refused_unknown_bot');
+    expect(f.listSessions).not.toHaveBeenCalled();
+  });
+
+  it.each(['revoked', 'expired'] as const)(
+    'refuses new requests on a recently %s route without running them',
+    async (reason) => {
+      const f = await fixture();
+      await f.enable();
+      if (reason === 'revoked') await f.mailbox.revoke(USER);
+      if (reason === 'expired') f.setTime(f.grant.expiresAt);
+      f.setMessages(f.message('start', { prompt: 'Do not run' }));
+      await f.mailbox.poll();
+      await f.mailbox.poll();
+      expect(f.replies).toEqual([refusal(reason)]);
+      expect(f.audit).toHaveBeenCalledWith(`refused_${reason}`);
+      expect((await f.mailbox.view()).pending).toEqual([]);
+      expect(f.createSession).not.toHaveBeenCalled();
+    },
+  );
+
+  it('audits once and does not retry a refused request when posting fails', async () => {
+    const f = await fixture();
+    await f.enable();
+    await f.mailbox.revoke(USER);
+    const fetchCloud = f.fetchCloud.getMockImplementation()!;
+    f.fetchCloud.mockImplementation(async (url, init) =>
+      init?.method === 'POST' ? new Response(null, { status: 503 }) : fetchCloud(url, init),
+    );
+    f.setMessages(f.message());
+    await f.mailbox.poll();
+    await f.mailbox.poll();
+    expect(f.audit.mock.calls.filter(([event]) => event === 'refused_revoked')).toHaveLength(1);
+    expect(f.audit).toHaveBeenCalledWith('reply_failed');
+    expect(f.fetchCloud.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1);
   });
 
   it('requires the paired phone to approve a start and dispatches once with auto-approval off', async () => {
@@ -371,7 +421,14 @@ describe('shared Bot mailbox', () => {
           'phone',
         ),
       ).rejects.toThrow();
-      if (reason !== 'phone') expect((await f.mailbox.view()).pending).toEqual([]);
+      if (reason !== 'phone') {
+        expect((await f.mailbox.view()).pending).toEqual([]);
+        await f.mailbox.poll();
+        await f.mailbox.poll();
+        const code = reason === 'revoke' ? 'revoked' : 'expired';
+        expect(f.replies).toEqual([refusal(code)]);
+        expect(f.audit).toHaveBeenCalledWith(`refused_${code}`);
+      }
       expect(f.createSession).not.toHaveBeenCalled();
     },
   );
