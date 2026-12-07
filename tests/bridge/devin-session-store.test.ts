@@ -1,13 +1,18 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 import { AcpOperationError } from '../../bridge/src/acp';
 import { DevinSessionStore } from '../../bridge/src/devin-session-store';
-import { RecoverableSessionDiscoveryAdapter, type AcpSessionLifecycle } from '../../bridge/src/runner';
+import {
+  DesktopBridgeRunner,
+  RecoverableSessionDiscoveryAdapter,
+  type AcpSessionLifecycle,
+} from '../../bridge/src/runner';
+import { PersistentDeviceRegistry } from '../../bridge/src/state';
 import { validateWindowsSessionDatabase } from '../../bridge/src/windows-dpapi';
 
 function createFixture(path: string, schemaVersion = 16): DatabaseSync {
@@ -391,6 +396,91 @@ describe('read-only Devin session store', () => {
 
 const windowsHelperPath = process.env.OTTERIN_TEST_WINDOWS_HELPER;
 const windowsHistoryTest = process.platform === 'win32' && windowsHelperPath ? it : it.skip;
+
+it('loads Windows history from a database created after the runner starts', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'otterin-late-history-test-'));
+  const databasePath = join(directory, 'sessions.db');
+  const sessionId = 'windows-late-session';
+  const acpLoad = jest.fn(async () => {
+    throw new AcpOperationError('session_in_use', 'session load', -32015);
+  });
+  const createAcpClient = jest.fn(() => ({
+    start: async () => {},
+    stop: async () => {},
+    isSessionListSupported: () => true,
+    listSessions: async () => ({ sessions: [{ sessionId, cwd: directory }] }),
+    isSessionLoadSupported: () => true,
+    loadSession: acpLoad,
+    isSessionPromptSupported: () => false,
+    promptSession: async () => {},
+  }));
+  const certificateFingerprint = Buffer.alloc(32).toString('base64url');
+  const ensureTlsIdentity = jest.spyOn(PersistentDeviceRegistry.prototype, 'ensureTlsIdentity')
+    .mockResolvedValue({
+      certificateFingerprint,
+      certificatePem: 'not used by the test listener',
+      privateKeyPem: 'not used by the test listener',
+      createdAt: Date.now(),
+      validFrom: Date.now(),
+      validTo: Date.now() + 60_000,
+    });
+  const runner = new DesktopBridgeRunner(
+    { advertisedHost: '100.90.80.70', devinCliPath: join(directory, 'devin.exe') },
+    {
+      platform: 'windows',
+      secretStore: {
+        get: async () => null,
+        set: async () => {},
+        delete: async () => {},
+      },
+      tlsIdentityGenerator: { generate: async () => { throw new Error('not used'); } },
+      qrRenderer: { render: () => {} },
+      createListener: () => ({
+        start: async () => ({
+          host: '100.90.80.70',
+          port: 45_831,
+          certificateFingerprint,
+        }),
+        stop: async () => {},
+      }),
+      createAcpClient,
+      discoverSessionDb: async () =>
+        lstat(databasePath).then((file) => (file.isFile() ? databasePath : null), () => null),
+      createSessionStore: (path) =>
+        new DevinSessionStore({
+          databasePath: path,
+          validateWindowsDatabase: async () => {},
+        }),
+    },
+  );
+  // eslint-disable-next-line dot-notation
+  const sessions = runner['sessions'];
+  try {
+    await runner.start();
+    await expect(sessions.loadSession(sessionId)).rejects.toMatchObject({
+      kind: 'session_in_use',
+    });
+    const writer = createFixture(databasePath);
+    try {
+      writer
+        .prepare('INSERT INTO sessions(id, working_directory, main_chain_id) VALUES (?, ?, ?)')
+        .run(sessionId, directory, 1);
+      insertNode(writer, { sessionId, nodeId: 1, role: 'assistant', content: 'Late history' });
+      await expect(runner.recoverSessionDiscovery()).resolves.toBe(true);
+      await expect(sessions.loadSession(sessionId)).resolves.toMatchObject({
+        messages: [{ source: 'devin', text: 'Late history' }],
+      });
+      expect(createAcpClient).toHaveBeenCalledTimes(1);
+      expect(acpLoad).toHaveBeenCalledTimes(1);
+    } finally {
+      writer.close();
+    }
+  } finally {
+    ensureTlsIdentity.mockRestore();
+    await runner.stop();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 windowsHistoryTest('reads the committed Windows WAL while another process holds the writer lock', async () => {
   const appData = process.env.APPDATA;

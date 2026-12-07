@@ -151,6 +151,7 @@ export interface DesktopBridgeRunnerDependencies {
   createListener(options: HttpsBridgeListenerOptions): BridgeListenerLifecycle;
   createAcpClient(executablePath: string): AcpSessionLifecycle;
   createSessionStore?(databasePath: string): SessionHistoryLifecycle;
+  discoverSessionDb?(): Promise<string | null>;
   onPairingDiagnostic?: HttpsBridgeListenerOptions['onPairingDiagnostic'];
 }
 
@@ -716,16 +717,7 @@ export class DesktopBridgeRunner {
           this.acp = null;
           this.sessions.replace(null);
         }
-        if (options.devinSessionDbPath && this.dependencies.createSessionStore) {
-          const history = this.dependencies.createSessionStore(options.devinSessionDbPath);
-          try {
-            await history.start();
-            this.history = history;
-            this.sessions.setHistory(history);
-          } catch {
-            await history.stop().catch(() => {});
-          }
-        }
+        await this.tryStartHistory(options.devinSessionDbPath);
       }
 
       const pairing = new PairingManager(runtime.identity, runtime.devices, {
@@ -857,18 +849,20 @@ export class DesktopBridgeRunner {
   async recoverSessionDiscovery(): Promise<boolean> {
     const executablePath = this.devinCliPath;
     if (!executablePath || this.stopped || !this.started) return false;
-    const current = this.acp;
-    if (
-      current &&
-      (current.isSessionListSupported() ||
-        current.isSessionLoadSupported() ||
-        current.isSessionPromptSupported())
-    ) {
-      return current.isSessionListSupported();
-    }
     if (this.acpRecovery) return this.acpRecovery;
 
     const recovery = (async () => {
+      if (this.dependencies.discoverSessionDb) await this.tryStartHistory();
+      if (this.stopped) return false;
+      const current = this.acp;
+      if (
+        current &&
+        (current.isSessionListSupported() ||
+          current.isSessionLoadSupported() ||
+          current.isSessionPromptSupported())
+      ) {
+        return current.isSessionListSupported();
+      }
       this.acp = null;
       this.sessions.replace(null);
       await current?.stop().catch(() => {});
@@ -895,6 +889,25 @@ export class DesktopBridgeRunner {
     } finally {
       if (this.acpRecovery === recovery) this.acpRecovery = null;
     }
+  }
+
+  private async tryStartHistory(databasePath?: string): Promise<void> {
+    if (this.history || this.stopped || !this.dependencies.createSessionStore) return;
+    let history: SessionHistoryLifecycle | undefined;
+    try {
+      const path = databasePath ?? (await this.dependencies.discoverSessionDb?.());
+      if (!path || this.stopped) return;
+      history = this.dependencies.createSessionStore(path);
+      await history.start();
+      if (!this.stopped) {
+        this.history = history;
+        this.sessions.setHistory(history);
+        return;
+      }
+    } catch {
+      // An absent or untrusted store must not prevent ACP session discovery.
+    }
+    await history?.stop().catch(() => {});
   }
 
   async stop(): Promise<void> {
