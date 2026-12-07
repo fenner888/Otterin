@@ -13,6 +13,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import {
   cloudBotId,
+  cloudBotLabel,
   cloudQueryKey,
   cloudSessionStatus,
   listCloudSessions,
@@ -26,6 +27,7 @@ export default function CloudSessionsScreen() {
   const router = useRouter();
   const { tokens } = useTheme();
   const enabled = useCloudAccess((state) => state.enabled);
+  const mappings = useCloudAccess((state) => state.botMappings);
   const query = useInfiniteQuery({
     queryKey: [...cloudQueryKey, 'sessions'],
     queryFn: ({ pageParam, signal }) => listCloudSessions(pageParam, signal),
@@ -38,20 +40,24 @@ export default function CloudSessionsScreen() {
     retry: false,
   });
   const sections = useMemo(() => {
-    const groups = new Map<string, CloudSession[]>();
+    const groups = new Map<string | undefined, CloudSession[]>();
     const seen = new Set<string>();
     for (const page of query.data?.pages ?? []) {
       for (const session of page.items) {
         if (seen.has(session.session_id)) continue;
         seen.add(session.session_id);
-        const bot = cloudBotId(session) ?? 'Cloud';
+        const bot = cloudBotId(session, mappings);
         const items = groups.get(bot) ?? [];
         items.push(session);
         groups.set(bot, items);
       }
     }
-    return Array.from(groups, ([title, data]) => ({ title, data }));
-  }, [query.data]);
+    return Array.from(groups, ([id, data]) => ({
+      key: id ?? '',
+      title: id ? `Bot · ${cloudBotLabel(id, mappings)}` : 'Cloud',
+      data,
+    }));
+  }, [mappings, query.data]);
 
   if (!enabled) return null;
 
@@ -99,7 +105,7 @@ export default function CloudSessionsScreen() {
         }
         renderSectionHeader={({ section }) => (
           <Text className="py-2 text-text-low text-text12 font-medium" accessibilityRole="header">
-            {section.title === 'Cloud' ? section.title : `Bot · ${section.title}`}
+            {section.title}
           </Text>
         )}
         renderItem={({ item }) => (

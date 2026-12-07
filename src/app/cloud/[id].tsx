@@ -5,6 +5,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import {
   cloudBotId,
+  cloudBotLabel,
   cloudQueryKey,
   cloudSessionStatus,
   cloudWebUrl,
@@ -19,6 +20,7 @@ import { useTheme } from '@theme/index';
 export default function CloudSessionDetailScreen() {
   const { tokens } = useTheme();
   const enabled = useCloudAccess((state) => state.enabled);
+  const mappings = useCloudAccess((state) => state.botMappings);
   const { id } = useLocalSearchParams();
   const sessionId = isCloudSessionId(id) ? id : '';
   const session = useQuery({
@@ -43,6 +45,7 @@ export default function CloudSessionDetailScreen() {
 
   const details = session.data;
   const url = details && cloudWebUrl(details.url);
+  const bot = details && cloudBotId(details, mappings);
 
   return (
     <SafeAreaView className="flex-1 bg-surface0" edges={['top']}>
@@ -71,7 +74,7 @@ export default function CloudSessionDetailScreen() {
             )}
             {details && (
               <Text className="text-text-low text-text12">
-                {cloudSessionStatus(details)} · {cloudBotId(details) ?? 'Cloud'}
+                {cloudSessionStatus(details)} · {bot ? cloudBotLabel(bot, mappings) : 'Cloud'}
               </Text>
             )}
             {url && (

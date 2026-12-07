@@ -40,7 +40,7 @@ import { getCloudSession, listCloudMessages, listCloudSessions } from '@api/clou
 describe('Cloud sessions navigation', () => {
   afterEach(() => {
     cleanup();
-    useCloudAccess.setState({ ready: false, enabled: false });
+    useCloudAccess.setState({ ready: false, enabled: false, botMappings: [] });
     jest.clearAllMocks();
   });
 
@@ -60,11 +60,28 @@ describe('Cloud sessions navigation', () => {
   });
 
   it('shows Bot-attributed and unattributed sessions separately after opt-in', async () => {
-    useCloudAccess.setState({ ready: true, enabled: true });
+    useCloudAccess.setState({
+      ready: true,
+      enabled: true,
+      botMappings: [{ label: 'Known Bot', id: 'service-user-known' }],
+    });
     jest.mocked(listCloudSessions).mockResolvedValue({
       items: [
         { session_id: 'a', bot_id: 'bot-123', status: 'running', url: '', title: 'Bot task' },
-        { session_id: 'b', status: 'exit', url: '', title: 'Cloud task' },
+        {
+          session_id: 'b',
+          service_user_id: 'service-user-unknown',
+          status: 'exit',
+          url: '',
+          title: 'Cloud task',
+        },
+        {
+          session_id: 'c',
+          user_id: 'service-user-known',
+          status: 'claimed',
+          url: '',
+          title: 'Mapped Bot task',
+        },
       ],
       has_next_page: false,
     });
@@ -76,6 +93,8 @@ describe('Cloud sessions navigation', () => {
     expect(await screen.findByText('Bot · bot-123')).toBeTruthy();
     expect(screen.getByText('Bot task')).toBeTruthy();
     expect(screen.getByText('Cloud task')).toBeTruthy();
+    expect(screen.getByText('Bot · Known Bot')).toBeTruthy();
+    expect(screen.queryByText('Bot · service-user-unknown')).toBeNull();
     expect(screen.getByText('Working')).toBeTruthy();
     expect(screen.getByText('Done')).toBeTruthy();
   });

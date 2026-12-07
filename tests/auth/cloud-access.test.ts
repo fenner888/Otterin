@@ -10,6 +10,8 @@ import {
   connectCloud,
   disconnectCloud,
   initializeCloudAccess,
+  removeCloudBotMapping,
+  saveCloudBotMapping,
   useCloudAccess,
 } from '@auth/cloudAccess';
 import { deleteSecret, getSecret, storeSecret } from '@auth/keychain';
@@ -84,16 +86,19 @@ describe('Cloud access', () => {
     const first = await listCloudSessions();
     const [serviceSession] = first.items;
     if (!serviceSession) throw new Error('Expected a service user session.');
-    expect(cloudBotId(serviceSession)).toBe('service-user-test');
-    expect(cloudBotId({ ...serviceSession, bot_id: 'bot-456' })).toBe('bot-456');
+    const mappings = [{ label: 'Test Bot', id: 'service-user-test' }];
+    expect(cloudBotId(serviceSession, [])).toBeUndefined();
+    expect(cloudBotId(serviceSession, mappings)).toBe('service-user-test');
+    expect(cloudBotId({ ...serviceSession, bot_id: 'bot-456' }, mappings)).toBe('bot-456');
     await expect(listCloudSessions(first.end_cursor ?? undefined)).resolves.toEqual({
       items: [],
       has_next_page: false,
     });
     const detail = await getCloudSession('abcdef');
-    expect(cloudBotId(detail)).toBe(creator);
-    expect(cloudBotId({ ...detail, bot_id: 'bot-456' })).toBe('bot-456');
-    expect(cloudBotId({ ...detail, user_id: 'regular-user' })).toBeUndefined();
+    expect(cloudBotId(detail, [{ label: 'Known Bot', id: creator }])).toBe(creator);
+    expect(cloudBotId(detail, [])).toBeUndefined();
+    expect(cloudBotId({ ...detail, bot_id: 'bot-456' }, [])).toBe('bot-456');
+    expect(cloudBotId({ ...detail, user_id: 'regular-user' }, mappings)).toBeUndefined();
     expect(cloudSessionStatus(detail)).toBe(statusLabels.waitingForResponse);
     expect(cloudWebUrl(detail.url)).toBe(example.url);
     expect(cloudWebUrl('https://app.devin.ai.example.com/sessions/a')).toBeUndefined();
@@ -122,6 +127,29 @@ describe('Cloud access', () => {
         redirect: 'error',
       }),
     );
+  });
+
+  it('securely saves, edits, and removes attribution mappings without sending requests', async () => {
+    await connectCloud(credential, org);
+    await saveCloudBotMapping(' Test Bot ', ' service-user-test ');
+    expect(storeSecret).toHaveBeenLastCalledWith(
+      'otterin.cloud.pat.v1',
+      JSON.stringify({
+        pat: credential,
+        orgId: org,
+        botMappings: [{ label: 'Test Bot', id: 'service-user-test' }],
+      }),
+    );
+    await saveCloudBotMapping('Renamed Bot', 'user-test', 'Test Bot');
+    expect(useCloudAccess.getState().botMappings).toEqual([
+      { label: 'Renamed Bot', id: 'user-test' },
+    ]);
+    await removeCloudBotMapping('Renamed Bot');
+    expect(useCloudAccess.getState().botMappings).toEqual([]);
+    await saveCloudBotMapping('Test Bot', 'service-user-test');
+    await disconnectCloud();
+    expect(useCloudAccess.getState().botMappings).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('aborts requests and stops new reads as soon as sign-out begins', async () => {
