@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
+const cloudSessionId = id.refine((value) => value.startsWith('devin-'));
 export const mailboxWorkspaceSchema = z.string().regex(/^workspace_[A-Za-z0-9_-]{43}$/);
 const time = z.number().int().nonnegative();
 const requestId = z.string().regex(/^[a-f0-9]{64}$/);
@@ -28,7 +29,7 @@ const botGrantScopeSchema = z
       .regex(/^bot-[A-Za-z0-9_-]+$/)
       .max(128),
     userId: id,
-    cloudSessionId: id.refine((value) => value.startsWith('devin-')),
+    cloudSessionId,
     workspaceId: mailboxWorkspaceSchema,
     status: z.boolean(),
     start: z.boolean(),
@@ -45,11 +46,20 @@ export const botGrantSchema = botGrantInputSchema.safeExtend({
   revision: z.uuid(),
   grantedAt: time,
 });
+const retiredRouteSchema = z.object({
+  userId: id,
+  cloudSessionId,
+  reason: z.enum(['revoked', 'expired']),
+  until: time,
+}).strict();
+const processedRequests = z.array(z.object({ id: requestId, expiresAt: time }).strict()).max(1000);
 export const mailboxStateSchema = z
   .object({
     credentials: mailboxCredentialsSchema.optional(),
     grants: z.array(botGrantSchema).max(maximumBotGrants),
-    processed: z.array(z.object({ id: requestId, expiresAt: time }).strict()).max(1000),
+    retiredRoutes: z.array(retiredRouteSchema).max(maximumBotGrants).optional(),
+    processed: processedRequests,
+    refused: processedRequests.optional(),
   })
   .strict();
 
@@ -100,6 +110,10 @@ export const mailboxAuditSchema = z.enum([
   'start_failed',
   'status_returned',
   'reply_failed',
+  'refused_out_of_scope',
+  'refused_revoked',
+  'refused_expired',
+  'refused_unknown_bot',
 ]);
 
 export type MailboxState = z.infer<typeof mailboxStateSchema>;

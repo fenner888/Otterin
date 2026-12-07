@@ -4,6 +4,11 @@ import { mailboxPhoneCommandSchema } from './bot-mailbox-schema';
 
 export const BRIDGE_PROTOCOL_VERSION = 2 as const;
 
+export const mailboxRefusalSchema = z.object({
+  result: z.literal('refused'),
+  reason: z.enum(['out_of_scope', 'revoked', 'expired', 'unknown_bot']),
+}).strict();
+
 export const transportSecuritySchema = z.enum(['tailscale_wireguard', 'pinned_tls']);
 export type TransportSecurity = z.infer<typeof transportSecuritySchema>;
 

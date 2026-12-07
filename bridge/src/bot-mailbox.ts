@@ -14,6 +14,7 @@ import {
   type MailboxState,
 } from './bot-mailbox-schema';
 import { safeDisplayText } from './safe-text';
+import { mailboxRefusalSchema } from './schemas';
 import type { SessionDiscoveryAdapter } from './service';
 import type { WorkspaceHandleRegistry } from './workspace-handles';
 
@@ -78,7 +79,25 @@ type Pending = MailboxPhoneState['pending'][number] & {
   sessionId: string;
   workspaceId: string;
   grantRevision: string;
+  grantExpiresAt: number;
 };
+type RefusalReason = z.infer<typeof mailboxRefusalSchema>['reason'];
+type RetiredRoute = NonNullable<MailboxState['retiredRoutes']>[number];
+
+function retainRoutes(state: MailboxState, removed: MailboxState['grants'], now: number) {
+  const routes = new Map<string, RetiredRoute>();
+  for (const route of state.retiredRoutes ?? []) {
+    if (route.until > now) routes.set(JSON.stringify([route.cloudSessionId, route.userId]), route);
+  }
+  for (const { cloudSessionId, userId, expiresAt } of removed) {
+    const until = Math.min(expiresAt, now) + freshnessMs;
+    if (until <= now) continue;
+    routes.set(JSON.stringify([cloudSessionId, userId]), {
+      cloudSessionId, userId, until, reason: expiresAt <= now ? 'expired' : 'revoked',
+    });
+  }
+  return [...routes.values()].sort((a, b) => b.until - a.until).slice(0, maximumBotGrants);
+}
 
 function basenameForDisplay(path: string): string {
   const name = safeDisplayText(
@@ -192,7 +211,9 @@ export class BotMailbox {
         !(await this.updateState((state) => ({
           ...state,
           credentials,
-          ...(state.credentials?.orgId === credentials.orgId ? {} : { grants: [], processed: [] }),
+          ...(state.credentials?.orgId === credentials.orgId
+            ? {}
+            : { grants: [], retiredRoutes: [], processed: [], refused: [] }),
         })))
       )
         throw new Error('Mailbox stopped');
@@ -278,15 +299,20 @@ export class BotMailbox {
           )
         )
           return;
-        return { ...state, grants: [...other, { ...grant, grantedAt, revision: randomUUID() }] };
+        const removed = state.grants.filter((entry) => !other.includes(entry));
+        return {
+          ...state,
+          grants: [...other, { ...grant, grantedAt, revision: randomUUID() }],
+          retiredRoutes: retainRoutes(state, removed, now),
+        };
       });
       if (!saved) throw new Error('Could not save grant');
-      this.dropPending(grant.userId);
       this.cursors.clear();
       this.audit('grant_saved');
     } finally {
       --this.changes;
     }
+    await this.refuseInvalidPending(this.configurationRevision);
   }
 
   async revoke(userId: string, deviceId?: string): Promise<void> {
@@ -294,15 +320,20 @@ export class BotMailbox {
     try {
       const revoked = await this.updateState((state) => {
         if (deviceId && (!state.credentials?.phoneManagement || !this.canApprove(deviceId))) return;
-        return { ...state, grants: state.grants.filter((entry) => entry.userId !== userId) };
+        const removed = state.grants.filter((entry) => entry.userId === userId);
+        return {
+          ...state,
+          grants: state.grants.filter((entry) => entry.userId !== userId),
+          retiredRoutes: retainRoutes(state, removed, this.now()),
+        };
       });
       if (!revoked) throw new Error('Could not revoke grant');
-      this.dropPending(userId);
       this.cursors.clear();
       this.audit('grant_revoked');
     } finally {
       --this.changes;
     }
+    await this.refuseInvalidPending(this.configurationRevision);
   }
 
   async phoneCommand(command: MailboxPhoneCommand, deviceId: string): Promise<MailboxPhoneState> {
@@ -318,10 +349,17 @@ export class BotMailbox {
   }
 
   async poll(): Promise<void> {
-    const { credentials, grants } = this.registry.mailboxState();
+    const { credentials, grants, retiredRoutes } = this.registry.mailboxState();
+    const now = this.now();
+    const routes = new Set([
+      ...grants.filter((grant) => grant.expiresAt + freshnessMs > now)
+        .map((grant) => grant.cloudSessionId),
+      ...(retiredRoutes ?? []).filter((route) => route.until > now)
+        .map((route) => route.cloudSessionId),
+    ]);
     if (
       !credentials ||
-      !grants.some((grant) => grant.expiresAt > this.now()) ||
+      (!routes.size && !this.pending.size) ||
       this.changes ||
       this.lifetime.signal.aborted ||
       this.pollController
@@ -331,10 +369,10 @@ export class BotMailbox {
     this.pollController = controller;
     const revision = this.configurationRevision;
     try {
+      await this.refuseInvalidPending(revision);
+      if (!routes.size || controller.signal.aborted) return;
       const params = new URLSearchParams({ first: '25', tags: this.tag });
-      for (const { cloudSessionId, expiresAt } of grants) {
-        if (expiresAt > this.now()) params.append('session_ids', cloudSessionId);
-      }
+      for (const id of routes) params.append('session_ids', id);
       let sessionCursor: string | undefined;
       for (let page = 0; page < 4 && !controller.signal.aborted; page++) {
         if (sessionCursor) params.set('after', sessionCursor);
@@ -349,7 +387,7 @@ export class BotMailbox {
           )
             continue;
           const id = normalizeCloudSessionId(session.session_id);
-          if (this.activeGrant(session.user_id, revision)?.cloudSessionId !== id) continue;
+          if (!routes.has(id)) continue;
           const path = this.sessionPath(id);
           let cursor = this.cursors.get(id);
           for (
@@ -369,7 +407,7 @@ export class BotMailbox {
             cursor = messages.end_cursor;
             if (
               !controller.signal.aborted &&
-              this.activeGrant(session.user_id, revision)?.cloudSessionId === id
+              !this.changes && revision === this.configurationRevision
             ) {
               this.cursors.set(id, cursor);
             }
@@ -415,25 +453,34 @@ export class BotMailbox {
     const parsed = botRequest.safeParse(raw);
     if (!parsed.success) return;
     const request = parsed.data;
-    const grant = this.activeGrant(userId, revision);
-    if (
-      !grant ||
-      grant.workspaceId !== request.workspaceId ||
-      !grant[request.action] ||
-      grant.cloudSessionId !== sessionId ||
-      createdAt <= grant.grantedAt
-    )
-      return;
     const id = createHash('sha256')
       .update(JSON.stringify([sessionId, message.event_id]))
       .digest('hex');
     const expiresAt = createdAt + freshnessMs;
-    const processed = this.registry.mailboxState().processed;
+    const snapshot = this.registry.mailboxState();
     if (
-      processed.some((entry) => entry.id === id) ||
-      processed.filter((entry) => entry.expiresAt > this.now()).length >= 1000
+      snapshot.processed.some((entry) => entry.id === id) ||
+      snapshot.refused?.some((entry) => entry.id === id)
     )
       return;
+    if (this.changes || revision !== this.configurationRevision) return;
+    const grant = this.activeGrant(userId, revision);
+    if (grant?.cloudSessionId === sessionId && createdAt <= grant.grantedAt) return;
+    const reason = this.refusalReason(snapshot, sessionId, userId, request);
+    if (reason) {
+      const claimed = await this.updateState((state) => {
+        if (signal.aborted || this.changes || revision !== this.configurationRevision ||
+          this.refusalReason(state, sessionId, userId, request) !== reason) return;
+        const live = (state.refused ?? []).filter((entry) => entry.expiresAt > this.now());
+        if (expiresAt <= this.now() || live.length >= 1000 || live.some((entry) => entry.id === id))
+          return;
+        return { ...state, refused: [...live, { id, expiresAt }] };
+      });
+      if (claimed) await this.refuse(sessionId, revision, reason);
+      return;
+    }
+    if (!grant || grant.cloudSessionId !== sessionId ||
+      snapshot.processed.filter((entry) => entry.expiresAt > this.now()).length >= 1000) return;
     const destination = (await this.workspaceOptions()).find(
       (option) => option.id === request.workspaceId,
     );
@@ -463,8 +510,7 @@ export class BotMailbox {
     if (expiresAt <= this.now() || this.activeGrant(userId, revision)?.revision !== grant.revision)
       return;
     if (request.action === 'start') {
-      this.livePending();
-      if (this.pending.size >= 5) return;
+      if (this.livePending().length >= 5) return;
       this.pending.set(id, {
         id,
         botId: grant.botId,
@@ -475,6 +521,7 @@ export class BotMailbox {
         prompt: request.prompt,
         expiresAt,
         grantRevision: grant.revision,
+        grantExpiresAt: grant.expiresAt,
       });
       this.audit('start_requested');
       return;
@@ -505,9 +552,9 @@ export class BotMailbox {
   private async decide(id: string, approve: boolean, deviceId: string): Promise<void> {
     const pending = this.livePending().find((entry) => entry.id === id);
     if (!pending || !this.canApprove(deviceId)) throw new Error('Request no longer available');
-    this.pending.delete(id);
     const revision = this.configurationRevision;
     if (!approve) {
+      this.pending.delete(id);
       this.audit('start_denied');
       await this.reply(pending.sessionId, revision, 'Otterin: start declined.');
       return;
@@ -515,11 +562,16 @@ export class BotMailbox {
     const destination = (await this.workspaceOptions()).find(
       (option) => option.id === pending.workspaceId,
     );
+    if (this.pending.get(id) !== pending ||
+      pending.expiresAt <= this.now() ||
+      this.activeGrant(pending.userId, revision)?.revision !== pending.grantRevision
+    ) {
+      throw new Error('Request no longer available');
+    }
+    this.pending.delete(id);
     if (
       !destination ||
-      pending.expiresAt <= this.now() ||
       !this.canApprove(deviceId) ||
-      this.activeGrant(pending.userId, revision)?.revision !== pending.grantRevision ||
       !this.sessions.isSessionCreateSupported?.() ||
       !this.sessions.createSession
     ) {
@@ -547,21 +599,53 @@ export class BotMailbox {
   }
 
   private livePending(): Pending[] {
-    for (const [id, pending] of this.pending) {
-      if (
-        pending.expiresAt <= this.now() ||
-        (!this.changes &&
-          this.activeGrant(pending.userId, this.configurationRevision)?.revision !==
-            pending.grantRevision)
-      ) {
-        this.pending.delete(id);
-      }
-    }
-    return this.changes ? [] : [...this.pending.values()];
+    return this.changes ? [] : [...this.pending.values()].filter((pending) =>
+      pending.expiresAt > this.now() &&
+      this.activeGrant(pending.userId, this.configurationRevision)?.revision === pending.grantRevision,
+    );
   }
 
-  private dropPending(userId: string): void {
-    for (const [id, item] of this.pending) if (item.userId === userId) this.pending.delete(id);
+  private async refuseInvalidPending(revision: number): Promise<void> {
+    for (const [id, pending] of this.pending) {
+      if (this.changes || revision !== this.configurationRevision || this.lifetime.signal.aborted)
+        return;
+      const grant = this.registry.mailboxState().grants.find((entry) => entry.userId === pending.userId);
+      if (pending.expiresAt > this.now() && grant?.revision === pending.grantRevision &&
+        grant.expiresAt > this.now()) continue;
+      this.pending.delete(id);
+      await this.refuse(
+        pending.sessionId,
+        revision,
+        Math.min(pending.expiresAt, pending.grantExpiresAt) <= this.now() ? 'expired' : 'revoked',
+      );
+    }
+  }
+
+  private refusalReason(
+    { grants, retiredRoutes }: MailboxState,
+    sessionId: string,
+    userId: string,
+    request: z.infer<typeof botRequest>,
+  ): RefusalReason | undefined {
+    const now = this.now();
+    const grant = grants.find((entry) => entry.cloudSessionId === sessionId && entry.userId === userId);
+    if (grant && grant.expiresAt > now) {
+      if (grant.workspaceId !== request.workspaceId || !grant[request.action]) return 'out_of_scope';
+      return;
+    }
+    if (grant && grant.expiresAt + freshnessMs > now) return 'expired';
+    const routes = retiredRoutes?.filter((route) => route.cloudSessionId === sessionId && route.until > now);
+    const retired = routes?.find((route) => route.userId === userId);
+    if (retired) return retired.reason;
+    if (routes?.length || grants.some((entry) =>
+      entry.cloudSessionId === sessionId && entry.expiresAt + freshnessMs > now,
+    )) return 'unknown_bot';
+  }
+
+  private async refuse(sessionId: string, revision: number, reason: RefusalReason) {
+    this.audit(`refused_${reason}`);
+    const refusal = mailboxRefusalSchema.parse({ result: 'refused', reason });
+    await this.reply(sessionId, revision, marker + JSON.stringify(refusal), { committedRefusal: true });
   }
 
   private async workspaceOptions() {
@@ -581,9 +665,20 @@ export class BotMailbox {
     return `/${normalizeCloudSessionId(id)}/messages`;
   }
 
-  private async reply(sessionId: string, revision: number, message: string): Promise<boolean> {
+  private async reply(
+    sessionId: string,
+    revision: number,
+    message: string,
+    { committedRefusal = false } = {},
+  ): Promise<boolean> {
     const { credentials } = this.registry.mailboxState();
-    if (!credentials || this.changes || revision !== this.configurationRevision) return false;
+    if (
+      !credentials ||
+      this.lifetime.signal.aborted ||
+      revision !== this.configurationRevision ||
+      (this.changes && !committedRefusal)
+    )
+      return false;
     try {
       const result = cloudSession
         .pick({ session_id: true, org_id: true })
