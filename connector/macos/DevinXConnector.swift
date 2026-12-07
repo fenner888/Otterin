@@ -42,8 +42,12 @@ private struct MailboxAccessRequest: Decodable, Identifiable {
     let name: String
     let nameFromBot: Bool
     let expiresAt: Double
+    let sessionSuffix: String?
+    let checkedInAt: Double?
+    let replacesGrant: Bool?
 
-    var expired: Bool { expiresAt <= Date().timeIntervalSince1970 * 1_000 }
+    var expiry: Date { Date(timeIntervalSince1970: expiresAt / 1_000) }
+    var expired: Bool { expiry <= Date() }
 }
 
 private struct ConnectorMailbox: Decodable {
@@ -546,6 +550,10 @@ private final class ConnectorModel: ObservableObject {
                 mailboxNotice = "Check the mailbox token, organization, and Devin permissions."
             }
         case "error":
+            if event.code == "mailbox_access_unavailable" {
+                mailboxNotice = "This access request expired or was already decided."
+                return
+            }
             if event.code == "mailbox_failed" {
                 mailboxNotice = "Could not update the Bot mailbox. Check the fields and try again."
                 return
@@ -682,6 +690,16 @@ private struct MailboxAccessRequests: View {
     }
 
     var body: some View {
+        TimelineView(.explicit(Set([Date()] + requests.map(\.expiry)).sorted())) { context in
+            let active = requests.filter { $0.expiry > max(context.date, Date()) }
+            if !active.isEmpty {
+                Divider()
+                requestList(active)
+            }
+        }
+    }
+
+    private func requestList(_ active: [MailboxAccessRequest]) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Bot access requests").font(.system(size: 16, weight: .semibold))
             Text("Grant settings for the requests below").foregroundStyle(.secondary)
@@ -694,14 +712,14 @@ private struct MailboxAccessRequests: View {
             Toggle("Read workspace status", isOn: $status)
             Toggle("Request starts (iPhone approval required)", isOn: $start)
             Stepper("Expires in \(days) day(s)", value: $days, in: 1...30)
-            if requests.count > 1 {
+            if active.count > 1 {
                 Button("Allow all") {
-                    guard canAllow, !requests.contains(where: \.expired) else { return }
-                    send(["action": "allow_all_access", "requestIds": requests.map(\.id), "scope": scope])
+                    guard canAllow, !active.contains(where: \.expired) else { return }
+                    send(["action": "allow_all_access", "requestIds": active.map(\.id), "scope": scope])
                 }
-                .disabled(!canAllow || requests.contains(where: \.expired))
+                .disabled(!canAllow)
             }
-            ForEach(requests) { request in
+            ForEach(active) { request in
                 VStack(alignment: .leading, spacing: 8) {
                     Divider()
                     HStack(spacing: 10) {
@@ -716,7 +734,15 @@ private struct MailboxAccessRequests: View {
                             if request.nameFromBot {
                                 Text("Name given by the Bot").foregroundStyle(.secondary)
                             }
+                            if let suffix = request.sessionSuffix, let checkedInAt = request.checkedInAt {
+                                let time = Date(timeIntervalSince1970: checkedInAt / 1_000).formatted(date: .omitted, time: .shortened)
+                                Text("Session …\(suffix) · \(time)").foregroundStyle(.secondary)
+                            }
                         }
+                    }
+                    if request.replacesGrant == true {
+                        Text("Allowing replaces this Bot's current grant")
+                            .foregroundStyle(.secondary)
                     }
                     HStack {
                         Button("Allow") {
@@ -726,6 +752,7 @@ private struct MailboxAccessRequests: View {
                         .accessibilityLabel("Allow \(request.name)")
                         .disabled(!canAllow || request.expired)
                         Button("Dismiss") {
+                            guard !request.expired else { return }
                             send(["action": "dismiss_access", "requestId": request.id])
                         }
                         .accessibilityLabel("Dismiss \(request.name)")
@@ -784,7 +811,6 @@ private struct MailboxView: View {
                             copiedCheckIn = NSPasteboard.general.setString(instruction, forType: .string)
                         }
                         if let requests = mailbox.accessRequests, !requests.isEmpty {
-                            Divider()
                             MailboxAccessRequests(model: model, requests: requests, workspaces: mailbox.workspaces)
                         }
                         ForEach(mailbox.grants) { grant in

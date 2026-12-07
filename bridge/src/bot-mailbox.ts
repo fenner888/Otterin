@@ -30,6 +30,8 @@ const dayMs = 24 * 60 * 60_000;
 const maximumGrantMs = 30 * dayMs;
 const maximumReplyBytes = 4 * 1024 * 1024;
 const marker = 'OTTERIN_MAILBOX_V1 ';
+export class MailboxAccessUnavailableError extends Error {}
+
 const cloudId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 const cloudSession = z.object({
   session_id: cloudId,
@@ -287,12 +289,18 @@ export class BotMailbox {
     const state = this.registry.mailboxState();
     const { credentials, grants } = state;
     const options = credentials ? await this.workspaceOptions() : [];
+    const now = this.now();
     return {
       configured: Boolean(credentials),
       phoneManagement: Boolean(credentials?.phoneManagement),
       tag: this.tag,
-      accessRequests: pendingAccess(state, this.now())
-        .map(({ id, name, nameFromBot, expiresAt }) => ({ id, name, nameFromBot, expiresAt })),
+      accessRequests: pendingAccess(state, now)
+        .map(({ id, name, nameFromBot, expiresAt, userId, cloudSessionId }) => ({
+          id, name, nameFromBot, expiresAt,
+          sessionSuffix: cloudSessionId.slice(-8),
+          checkedInAt: Math.max(0, expiresAt - freshnessMs),
+          replacesGrant: grants.some((grant) => grant.userId === userId && grant.expiresAt > now),
+        })),
       grants: grants.map(
         ({ botId, userId, cloudSessionId, workspaceId, status, start, expiresAt }) => ({
           botId,
@@ -391,7 +399,9 @@ export class BotMailbox {
           (deviceId && (!state.credentials.phoneManagement || !this.canApprove(deviceId)))) return;
         const now = this.now();
         const requests = pendingAccess(state, now).filter(({ id }) => ids.has(id));
-        if (requests.length !== ids.size) return;
+        if (requests.length !== ids.size) {
+          throw new MailboxAccessUnavailableError('This access request expired or was already decided.');
+        }
         let next = state;
         if (scope) {
           if (new Set(requests.map(({ userId }) => userId)).size !== requests.length) return;
@@ -457,6 +467,7 @@ export class BotMailbox {
     this.pollController = controller;
     const revision = this.configurationRevision;
     try {
+      await this.expireAccessRequests(revision, controller.signal);
       await this.refuseInvalidPending(revision);
       if (controller.signal.aborted) return;
       if (routes.size) {
@@ -479,6 +490,27 @@ export class BotMailbox {
     } finally {
       this.pollController = undefined;
     }
+  }
+
+  private async expireAccessRequests(revision: number, signal: AbortSignal): Promise<void> {
+    let expired: MailboxAccessRequest[] = [];
+    const claimed = await this.updateState((state) => {
+      if (signal.aborted || this.changes || revision !== this.configurationRevision || !state.accessRequests)
+        return;
+      const now = this.now();
+      expired = state.accessRequests.filter((request) => request.outcome === 'pending' && request.expiresAt <= now);
+      if (!expired.length) return;
+      const ids = new Set(expired.map(({ id }) => id));
+      return {
+        ...state,
+        accessRequests: state.accessRequests.map((request) => ids.has(request.id)
+          ? { ...request, outcome: 'expired' }
+          : request),
+      };
+    });
+    if (claimed) await Promise.all(expired.map(({ cloudSessionId }) =>
+      this.replyAccess(cloudSessionId, revision, { result: 'refused', reason: 'expired' }),
+    ));
   }
 
   private async scan(
@@ -695,9 +727,9 @@ export class BotMailbox {
       const now = this.now();
       if (signal.aborted || this.changes || revision !== this.configurationRevision ||
         expiresAt <= now || knownSession(state, sessionId, now)) return;
-      const live = (state.accessRequests ?? []).filter((entry) => entry.expiresAt > now);
+      const live = (state.accessRequests ?? []).filter((entry) => entry.expiresAt > now || entry.outcome === 'pending');
       if (live.length >= 100 || pendingAccess(state, now).length >= maximumBotAccessRequests ||
-        live.some((request) => request.cloudSessionId === sessionId && request.userId === userId)) return;
+        live.some((request) => request.expiresAt > now && request.cloudSessionId === sessionId && request.userId === userId)) return;
       return {
         ...state, accessRequests: [...live, {
           id, botId, userId, cloudSessionId: sessionId, expiresAt, outcome: 'pending',

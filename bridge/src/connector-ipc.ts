@@ -60,6 +60,7 @@ const connectorErrorCodeSchema = z.enum([
   'tailscale_unavailable',
   'unsupported_platform',
   'mailbox_failed',
+  'mailbox_access_unavailable',
 ]);
 
 export const connectorEventSchema = z.discriminatedUnion('type', [

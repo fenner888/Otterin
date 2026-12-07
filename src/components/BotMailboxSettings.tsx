@@ -1,8 +1,8 @@
-import { type PropsWithChildren, useRef, useState } from 'react';
+import { type PropsWithChildren, useEffect, useRef, useState } from 'react';
 import { Clipboard, Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 
-import { requestBotMailbox } from '@auth/computerBridge';
+import { ComputerBridgeError, requestBotMailbox } from '@auth/computerBridge';
 import type { PairedComputerSummary } from '@auth/pairedComputers';
 import { confirmAction } from '@lib/confirm';
 import { useTheme } from '@theme/index';
@@ -38,7 +38,17 @@ function AccessRequests({
   const [status, setStatus] = useState(true);
   const [start, setStart] = useState(false);
   const [days, setDays] = useState('1');
-  const requests = mailbox.accessRequests ?? [];
+  const [, updateClock] = useState(0);
+  useEffect(() => {
+    const now = Date.now();
+    const deadlines = new Set(mailbox.accessRequests?.map(({ expiresAt }) => expiresAt));
+    const timers = [...deadlines].map((deadline) =>
+      setTimeout(() => updateClock((tick) => tick + 1), Math.max(0, deadline - now)),
+    );
+    return () => timers.forEach(clearTimeout);
+  }, [mailbox.accessRequests]);
+  const expired = (expiresAt: number) => expiresAt <= Date.now();
+  const requests = mailbox.accessRequests?.filter(({ expiresAt }) => !expired(expiresAt)) ?? [];
   if (!requests.length) return null;
   const workspace = mailbox.workspaces.find(({ id }) => id === workspaceId) ?? mailbox.workspaces[0];
   const scope = {
@@ -52,7 +62,6 @@ function AccessRequests({
     requestIds: requests.map(({ id }) => id),
     scope,
   });
-  const expired = (expiresAt: number) => expiresAt <= Date.now();
   const controlsDisabled = busy || !all.success;
   return (
     <View className="gap-3">
@@ -106,8 +115,16 @@ function AccessRequests({
               {request.nameFromBot && (
                 <Text className="text-text-mid text-text14">Name given by the Bot</Text>
               )}
+              {request.sessionSuffix && request.checkedInAt !== undefined && (
+                <Text className="text-text-mid text-text14">
+                  {`Session …${request.sessionSuffix} · ${new Date(request.checkedInAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`}
+                </Text>
+              )}
             </View>
           </View>
+          {request.replacesGrant && (
+            <Text className="text-text-mid text-text14">Allowing replaces this Bot's current grant</Text>
+          )}
           {mailbox.phoneManagement && (
             <View className="flex-row flex-wrap gap-2">
               <MailboxButton
@@ -122,7 +139,9 @@ function AccessRequests({
               <MailboxButton
                 label={`Dismiss ${request.name}`}
                 disabled={busy || expired(request.expiresAt)}
-                onPress={() => send({ action: 'dismiss_access', requestId: request.id })}
+                onPress={() => {
+                  if (!expired(request.expiresAt)) send({ action: 'dismiss_access', requestId: request.id });
+                }}
               />
             </View>
           )}
@@ -200,7 +219,11 @@ function MailboxSheet({ computer, close }: { computer: PairedComputerSummary; cl
     setError(undefined);
     try {
       setMailbox(await requestBotMailbox(computer.bridgeId, command));
-    } catch {
+    } catch (cause) {
+      if (cause instanceof ComputerBridgeError && cause.code === 'mailbox_access_unavailable') {
+        setError(cause.message);
+        return;
+      }
       setMailbox(undefined);
       setError(
         'Mailbox request could not be confirmed. Check Connector and its Start sessions permission, then refresh.',

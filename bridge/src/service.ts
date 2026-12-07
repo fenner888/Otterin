@@ -2,7 +2,7 @@ import { basename, win32 } from 'node:path';
 
 import { z } from 'zod';
 
-import type { BotMailbox } from './bot-mailbox';
+import { MailboxAccessUnavailableError, type BotMailbox } from './bot-mailbox';
 import { mailboxPhoneCommandSchema, mailboxPhoneStateSchema } from './bot-mailbox-schema';
 
 import {
@@ -934,7 +934,10 @@ export class BridgeService {
       try {
         const view = await this.dependencies.mailbox.phoneCommand(mailboxPhoneCommandSchema.parse(body), device.deviceId);
         return { status: 200, body: mailboxPhoneStateSchema.parse(view) };
-      } catch {
+      } catch (error) {
+        if (error instanceof MailboxAccessUnavailableError) {
+          return { status: 409, body: { error: 'mailbox_access_unavailable' } };
+        }
         return { status: 503, body: { error: 'temporarily_unavailable' } };
       }
     }

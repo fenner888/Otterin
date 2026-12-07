@@ -2,6 +2,7 @@ import { networkInterfaces } from 'node:os';
 import type { Readable, Writable } from 'node:stream';
 
 import { pairingOfferSchema } from './pairing';
+import { MailboxAccessUnavailableError } from './bot-mailbox';
 import { mailboxPublicStateSchema } from './bot-mailbox-schema';
 import {
   CONNECTOR_IPC_VERSION,
@@ -293,8 +294,11 @@ export class ConnectorController {
               type: 'mailbox',
               mailbox: mailboxPublicStateSchema.parse(await mailbox.publicView()),
             });
-          } catch {
-            this.write({ version: CONNECTOR_IPC_VERSION, type: 'error', code: 'mailbox_failed' });
+          } catch (error) {
+            this.write({
+              version: CONNECTOR_IPC_VERSION, type: 'error',
+              code: error instanceof MailboxAccessUnavailableError ? 'mailbox_access_unavailable' : 'mailbox_failed',
+            });
           }
           return;
         }

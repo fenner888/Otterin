@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 
-import { BotMailbox } from '../../bridge/src/bot-mailbox';
+import { BotMailbox, MailboxAccessUnavailableError } from '../../bridge/src/bot-mailbox';
 import { maximumBotGrants } from '../../bridge/src/bot-mailbox-schema';
 import { encodeConnectorEvent, parseConnectorCommand } from '../../bridge/src/connector-ipc';
 import type { SessionDiscoveryAdapter } from '../../bridge/src/service';
@@ -294,7 +294,10 @@ describe('shared Bot mailbox', () => {
     );
     await f.mailbox.refresh();
     const [request] = (await f.mailbox.publicView()).accessRequests;
-    expect(request).toEqual({ id: expect.any(String), name: 'Fra nkie', nameFromBot: true, expiresAt: NOW + 300_000 });
+    expect(request).toEqual({
+      id: expect.any(String), name: 'Fra nkie', nameFromBot: true, expiresAt: NOW + 300_000,
+      sessionSuffix: SESSION.slice(-8), checkedInAt: NOW, replacesGrant: false,
+    });
     expect(f.replies).toEqual([MARKER + '{"result":"pending"}']);
     expect(f.listSessions).not.toHaveBeenCalled();
     expect(f.createSession).not.toHaveBeenCalled();
@@ -347,7 +350,7 @@ describe('shared Bot mailbox', () => {
       action: 'allow_access', requestId: amberRequest!.id, scope,
     }, 'phone');
     expect(allowed.grants.map(({ cloudSessionId }) => cloudSessionId)).toEqual([amber!.sessionId]);
-    expect(allowed.accessRequests).toEqual([birchRequest]);
+    expect(allowed.accessRequests).toEqual([{ ...birchRequest, replacesGrant: true }]);
 
     f.setSessions(...sessions.map(({ sessionId }) => f.session({ session_id: sessionId })));
     const restarted = await f.restart();
@@ -367,13 +370,40 @@ describe('shared Bot mailbox', () => {
       [amber!.sessionId, MARKER + '{"result":"granted"}'],
       [cedar!.sessionId, MARKER + '{"result":"pending"}'],
       [birch!.sessionId, MARKER + '{"result":"refused","reason":"dismissed"}'],
+      [cedar!.sessionId, refusal('expired')],
     ]);
+  });
+
+  it('warns when a second hello would replace an active grant, then replaces it on Allow', async () => {
+    const f = await fixture();
+    await f.enable();
+    const secondSession = 'devin-other-session';
+    f.setSessions(f.session({ session_id: secondSession }));
+    f.setMessages({
+      ...f.message(),
+      message: MARKER + '{"action":"hello","botId":"bot-second","name":"Amber"}',
+    });
+    await f.mailbox.refresh();
+    const [request] = (await f.mailbox.publicView()).accessRequests;
+    expect(request).toMatchObject({
+      name: 'Amber', replacesGrant: true,
+      sessionSuffix: secondSession.slice(-8), checkedInAt: NOW + 10_000,
+    });
+    expect(f.replies).toEqual([MARKER + '{"result":"pending"}']);
+    await f.mailbox.accessCommand({
+      action: 'allow_access', requestId: request!.id,
+      scope: { workspaceId: f.grant.workspaceId, durationDays: 1, status: true, start: false },
+    });
+    expect((await f.mailbox.publicView()).grants).toEqual([
+      expect.objectContaining({ userId: USER, cloudSessionId: secondSession, botId: 'bot-second' }),
+    ]);
+    expect(f.replies).toEqual([MARKER + '{"result":"pending"}', MARKER + '{"result":"granted"}']);
   });
 
   it('supports multiple requests, Dismiss, and phone Allow all without accepting stale decisions', async () => {
     const f = await fixture();
     await f.mailbox.configure({ ...f.credentials, phoneManagement: true });
-    const sessionIds = ['devin-first', 'devin-second', 'devin-third', 'devin-fourth'];
+    const sessionIds = ['devin-first', 'devin-second', 'devin-third', 'devin-fourth', 'devin-fifth'];
     f.setSessions(...sessionIds.map((session_id, i) =>
       f.session({ session_id, user_id: `creator-${i}`, title: `Title ${i}` }),
     ));
@@ -397,22 +427,37 @@ describe('shared Bot mailbox', () => {
     const ids = state.accessRequests!.map(({ id }) => id);
     await f.mailbox.phoneCommand({ action: 'dismiss_access', requestId: ids[0]! }, 'phone');
     const allow = {
-      action: 'allow_all_access', requestIds: ids.slice(1, 3),
+      action: 'allow_all_access', requestIds: ids.slice(1, 4),
       scope: { workspaceId: f.grant.workspaceId, durationDays: 1, status: true, start: false },
     } as const;
     await expect(f.mailbox.phoneCommand({ ...allow, requestIds: ids }, 'phone')).rejects.toThrow();
     const result = await f.mailbox.phoneCommand({ ...allow, requestIds: [...allow.requestIds] }, 'phone');
-    expect(result.grants.map(({ botId }) => botId)).toEqual(['bot-1', 'bot-2']);
+    expect(result.grants.map(({ botId }) => botId)).toEqual(['bot-1', 'bot-2', 'bot-3']);
     expect(result.accessRequests).toHaveLength(1);
     const restarted = await f.restart();
     await restarted.poll();
+    f.setTime(NOW + 299_999);
+    expect((await restarted.publicView()).accessRequests).toHaveLength(1);
     f.setTime(NOW + 300_000);
     await restarted.poll();
     expect((await restarted.publicView()).accessRequests).toEqual([]);
+    await expect(restarted.accessCommand({
+      action: 'dismiss_access', requestId: ids[4]!,
+    })).rejects.toBeInstanceOf(MailboxAccessUnavailableError);
+    await expect(restarted.accessCommand({
+      action: 'allow_access', requestId: ids[4]!, scope: allow.scope,
+    })).rejects.toBeInstanceOf(MailboxAccessUnavailableError);
+    await restarted.stop();
+    const afterExpiryRestart = await f.restart();
+    await afterExpiryRestart.poll();
+    expect(f.fetchCloud.mock.calls.filter(([, init]) =>
+      init?.method === 'POST' && JSON.parse(String(init.body)).message === MARKER + '{"result":"granted"}',
+    ).map(([url]) => new URL(url).pathname.split('/').at(-2)).sort()).toEqual(sessionIds.slice(1, 4).sort());
     expect(f.replies).toEqual([
       ...sessionIds.map(() => MARKER + '{"result":"pending"}'),
       MARKER + '{"result":"refused","reason":"dismissed"}',
-      MARKER + '{"result":"granted"}', MARKER + '{"result":"granted"}',
+      ...Array(3).fill(MARKER + '{"result":"granted"}'),
+      refusal('expired'),
     ]);
   });
 

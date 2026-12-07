@@ -604,6 +604,7 @@ export type ComputerBridgeErrorCode =
   | 'unsupported_method'
   | 'invalid_request'
   | 'invalid_response'
+  | 'mailbox_access_unavailable'
   | 'too_many_sessions';
 
 export class ComputerBridgeError extends Error {
@@ -685,6 +686,12 @@ function publicResponseError(
     );
   }
   if (status === 409) {
+    if (method === 'bot.mailbox' && body.error === 'mailbox_access_unavailable') {
+      return new ComputerBridgeError(
+        'This access request expired or was already decided.',
+        'mailbox_access_unavailable',
+      );
+    }
     if (body.error === 'auto_approve_unavailable') {
       return new ComputerBridgeError(
         "Auto-approve isn't available on this local device.",
