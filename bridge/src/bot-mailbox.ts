@@ -109,13 +109,17 @@ function pendingAccess(state: MailboxState, now: number) {
 }
 
 function withGrant(state: MailboxState, grant: BotGrantInput, now: number) {
+  // Display metadata only. Authority still comes from the authenticated route and approved scope.
+  const matchesRoute = (entry: { botId: string; userId: string; cloudSessionId: string }) =>
+    entry.botId === grant.botId && entry.userId === grant.userId && entry.cloudSessionId === grant.cloudSessionId;
+  const name = pendingAccess(state, now).find(matchesRoute)?.name ?? state.grants.find(matchesRoute)?.name;
   const other = state.grants.filter((entry) => entry.expiresAt > now && entry.userId !== grant.userId);
   if (other.length >= maximumBotGrants || other.some((entry) =>
     entry.botId === grant.botId || entry.cloudSessionId === grant.cloudSessionId,
   )) return;
   return {
     ...state,
-    grants: [...other, { ...grant, grantedAt: now, revision: randomUUID() }],
+    grants: [...other, { ...grant, ...(name ? { name } : {}), grantedAt: now, revision: randomUUID() }],
     retiredRoutes: retainRoutes(state, state.grants.filter((entry) => !other.includes(entry)), now),
   };
 }
@@ -309,7 +313,7 @@ export class BotMailbox {
           } : {}),
         })),
       grants: grants.map(
-        ({ botId, userId, cloudSessionId, workspaceId, status, start, expiresAt }) => ({
+        ({ botId, userId, cloudSessionId, workspaceId, status, start, expiresAt, name }) => ({
           botId,
           userId,
           cloudSessionId,
@@ -317,6 +321,8 @@ export class BotMailbox {
           status,
           start,
           expiresAt,
+          // Keep older phone clients' strict grant shape unchanged.
+          ...(includeDesktopHints && name ? { name } : {}),
         }),
       ),
       workspaces: options.slice(0, 25).map(({ id, name }) => ({ id, name })),

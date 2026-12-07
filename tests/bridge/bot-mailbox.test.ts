@@ -322,8 +322,14 @@ describe('shared Bot mailbox', () => {
     await expect(restarted.accessCommand(allow)).rejects.toThrow();
     expect((await restarted.publicView()).grants).toEqual([{
       botId: 'bot-frankie', userId: USER, cloudSessionId: SESSION, workspaceId: f.grant.workspaceId,
-      status: true, start: false, expiresAt: NOW + 86_400_000,
+      status: true, start: false, expiresAt: NOW + 86_400_000, name: 'Fra nkie',
     }]);
+    // Names survive a disk reload but never change the older strict phone wire format.
+    expect((await restarted.view()).grants[0]).not.toHaveProperty('name');
+    const reloaded = await f.restart();
+    expect((await reloaded.publicView()).grants[0]?.name).toBe('Fra nkie');
+    await reloaded.grant({ ...f.grant, botId: 'bot-frankie' });
+    expect((await reloaded.publicView()).grants[0]?.name).toBe('Fra nkie');
     expect(f.replies).toEqual([MARKER + '{"result":"pending"}', MARKER + '{"result":"granted"}']);
   });
 

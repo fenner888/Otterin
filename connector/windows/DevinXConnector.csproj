@@ -12,8 +12,13 @@
     <AssemblyName>DevinX Connector</AssemblyName>
     <RootNamespace>DevinX.Connector.Windows</RootNamespace>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <ApplicationIcon>connector.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="../../assets/brand/icon-welcome.png" LogicalName="Otterin.Brand.icon-welcome.png" />
+    <EmbeddedResource Include="../../assets/brand/wordmark-transparent.png" LogicalName="Otterin.Brand.wordmark-transparent.png" />
+    <EmbeddedResource Include="../../assets/brand/wordmark-onlight.png" LogicalName="Otterin.Brand.wordmark-onlight.png" />
+    <EmbeddedResource Include="connector.ico" LogicalName="Otterin.Brand.connector.ico" />
     <!-- Verified on nuget.org: MIT, 71M+ total downloads, established source repository. -->
     <PackageReference Include="QRCoder" Version="1.8.0" />
   </ItemGroup>

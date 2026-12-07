@@ -221,7 +221,7 @@ describe('Windows Connector Bot mailbox', () => {
     expect(source).toContain('allowAll.Enabled = canAllow && active.Length > 1 && !sameCreator;');
     expect(source).toContain('if (!CanAllow() || active.Length < 2 || HasSameCreator(active) ||');
     expect(source).toMatch(/case "error" when connectorEvent.Code == "mailbox_failed":\s+ShowMailboxError\(/);
-    expect(source).toContain('content.ScrollControlIntoView(mailboxNotice)');
+    expect(source).toMatch(/SelectPage\(1\);\s+botPage.ScrollControlIntoView\(mailboxNotice\)/);
     expect(source).toMatch(/connectorEvent.Code == "mailbox_access_unavailable":\s+ShowMailboxError\("This access request expired or was already decided\."/);
     expect(source).toMatch(/connectorEvent.Code == "mailbox_access_same_creator":\s+ShowMailboxError\(SameBotRequests\)/);
   });

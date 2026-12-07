@@ -86,6 +86,15 @@ Connector state is encrypted with Windows DPAPI using `CRYPTPROTECT_UI_FORBIDDEN
 
 ## Lifecycle and UI
 
+- Otterin's existing otter artwork and wordmark identify the window; the same otter identifies the
+  executable, taskbar and notification-area icon. Native controls use the shared dark surface / blue
+  accent palette from `src/theme/tokens.ts`, with Windows high-contrast colors when requested.
+- **This PC**, **Bot access**, and **Settings** separate pairing, opt-in Bot grants and maintenance.
+  Each is a keyboard-reachable, scrollable native page with reflowing cards, at least 14px-equivalent
+  body text and bounded labels at the minimum window size. Changing pages never changes grants.
+- Pairing remains black on white, unobstructed by artwork. Existing permissions, consent prompts,
+  startup behavior and Store update boundaries are unchanged by the presentation.
+
 - Normal operation is per-user and requires no administrator privilege or Windows service.
 - Closing the control window keeps Connector available through a visible notification-area icon.
 - **Quit DevinX Connector** explicitly stops the child runtime and listener.

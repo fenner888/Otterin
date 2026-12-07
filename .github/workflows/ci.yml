@@ -11,7 +11,9 @@ jobs:
     # The release gate exercises the macOS Connector's Security.framework,
     # Keychain, TLS identity, and platform-specific Tailscale behavior. Running
     # those checks on Linux produces false failures for supported macOS paths.
-    runs-on: macos-15
+    # Explicit Intel pool: the ARM64 pool currently cancels unacquired jobs.
+    # Keep all macOS security and release checks; do not substitute Linux.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v7
 
