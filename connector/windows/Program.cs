@@ -1,9 +1,11 @@
 using System.Diagnostics;
 using System.Drawing;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using Microsoft.Win32;
 using QRCoder;
 using Windows.Services.Store;
@@ -288,6 +290,7 @@ internal static class QrCodeRenderer
 
 internal sealed class ConnectorForm : Form
 {
+    private const string SameBotRequests = "Two requests come from the same Bot; allow them one at a time";
     private const int MaximumIpcLineCharacters = 16_384;
     private const string StartupTaskId = "DevinXConnectorStartup";
     private const string StartupValueName = "DevinX Connector";
@@ -328,6 +331,11 @@ internal sealed class ConnectorForm : Form
         FlowDirection = FlowDirection.TopDown,
         WrapContents = false,
     };
+    private string? accessWorkspaceId;
+    private bool accessStatus = true;
+    private bool accessStart;
+    private decimal accessDays = 1;
+    private bool manualGrantExpanded;
     private readonly Button releasesButton = new() { Text = "Open Microsoft Store", AutoSize = true };
     private readonly Button checkUpdatesButton = new() { Text = "Check for updates", AutoSize = true };
     private readonly Button installUpdateButton = new() { Text = "Install update", AutoSize = true, Visible = false };
@@ -403,7 +411,10 @@ internal sealed class ConnectorForm : Form
         content.Controls.Add(devicesTitle);
         content.Controls.Add(devicesList);
         content.Controls.Add(new Label { Text = "Bot mailbox", AutoSize = true, Margin = new Padding(0, 18, 0, 4) });
-        content.Controls.Add(MailboxButton("Refresh mailbox and workspaces", "mailbox_list"));
+        var refreshMailbox = new Button { Text = "Refresh mailbox and workspaces", AutoSize = true };
+        refreshMailbox.Click += async (_, _) =>
+            await SendCommandAsync(new { version = 1, type = "mailbox_list", accessRequestDetails = true });
+        content.Controls.Add(refreshMailbox);
         content.Controls.Add(mailboxNotice);
         content.Controls.Add(mailboxPanel);
         content.Controls.Add(launchAtLogin);
@@ -544,7 +555,13 @@ internal sealed class ConnectorForm : Form
                     mailboxNotice.Text = "Check the mailbox token, organization, and Devin permissions.";
                 break;
             case "error" when connectorEvent.Code == "mailbox_failed":
-                mailboxNotice.Text = "Could not update the Bot mailbox. Check the fields and try again.";
+                ShowMailboxError("Could not update the Bot mailbox. Check the fields and try again.");
+                break;
+            case "error" when connectorEvent.Code == "mailbox_access_unavailable":
+                ShowMailboxError("This access request expired or was already decided.");
+                break;
+            case "error" when connectorEvent.Code == "mailbox_access_same_creator":
+                ShowMailboxError(SameBotRequests);
                 break;
             case "error":
                 if (connectorEvent.Code == "pairing_expired")
@@ -558,11 +575,10 @@ internal sealed class ConnectorForm : Form
         }
     }
 
-    private Button MailboxButton(string label, string type)
+    private void ShowMailboxError(string message)
     {
-        var button = new Button { Text = label, AutoSize = true };
-        button.Click += async (_, _) => await SendCommandAsync(new { version = 1, type });
-        return button;
+        mailboxNotice.Text = message;
+        if (mailboxNotice.Parent is ScrollableControl content) content.ScrollControlIntoView(mailboxNotice);
     }
 
     private void RenderMailbox(ConnectorMailbox mailbox)
@@ -594,6 +610,22 @@ internal sealed class ConnectorForm : Form
         };
         mailboxPanel.Controls.Add(disconnect);
         mailboxPanel.Controls.Add(new TextBox { Text = mailbox.Tag, ReadOnly = true, Width = 380, AccessibleName = "Mailbox tag" });
+        var copyCheckIn = new Button { Text = "Copy Bot check-in message", AutoSize = true };
+        copyCheckIn.Click += (_, _) =>
+        {
+            try
+            {
+                Clipboard.SetText($"In a dedicated Cloud session tagged {mailbox.Tag}, post the following as a Devin-authored message, replacing the example Bot ID and name with your own:\n"
+                    + "OTTERIN_MAILBOX_V1 {\"action\":\"hello\",\"botId\":\"bot-YOUR-ID\",\"name\":\"Your name\"}");
+                copyCheckIn.Text = "Bot check-in message copied";
+            }
+            catch (System.Runtime.InteropServices.ExternalException)
+            {
+                mailboxNotice.Text = "Could not copy the Bot check-in message. Try again.";
+            }
+        };
+        mailboxPanel.Controls.Add(copyCheckIn);
+        if (mailbox.AccessRequests.Count > 0) RenderMailboxAccessRequests(mailbox);
         foreach (var grant in mailbox.Grants)
         {
             var scope = mailbox.Workspaces.FirstOrDefault(item => item.Id == grant.WorkspaceId)?.Name ?? "Workspace unavailable";
@@ -609,24 +641,195 @@ internal sealed class ConnectorForm : Form
             revoke.Click += async (_, _) => await SendCommandAsync(new { version = 1, type = "mailbox_revoke", userId = grant.UserId });
             mailboxPanel.Controls.Add(revoke);
         }
+        RenderManualMailboxGrant(mailbox.Workspaces);
+    }
+
+    private void RenderMailboxAccessRequests(ConnectorMailbox mailbox)
+    {
+        var panel = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true };
+        var workspaces = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 380, AccessibleName = "Workspace for access requests" };
+        foreach (var workspace in mailbox.Workspaces) workspaces.Items.Add(workspace);
+        var selected = mailbox.Workspaces.FindIndex(workspace => workspace.Id == accessWorkspaceId);
+        if (workspaces.Items.Count > 0) workspaces.SelectedIndex = Math.Max(selected, 0);
+        var status = new CheckBox { Text = "Read workspace status", AutoSize = true, Checked = accessStatus };
+        var start = new CheckBox { Text = "Request starts (iPhone approval required)", AutoSize = true, Checked = accessStart };
+        var days = new NumericUpDown { Minimum = 1, Maximum = 30, Value = accessDays, AccessibleName = "Access expires in days" };
+        bool CanAllow() => workspaces.SelectedItem is MailboxWorkspace && (status.Checked || start.Checked);
+        object Scope(MailboxWorkspace workspace) => new
+        {
+            workspaceId = workspace.Id, status = status.Checked, start = start.Checked, durationDays = (int)days.Value,
+        };
+
+        panel.Controls.Add(new Label { Text = "Bot access requests", AutoSize = true });
+        panel.Controls.Add(new Label
+        {
+            Text = workspaces.Items.Count == 0 ? "No workspace available" : "Grant settings for the requests below",
+            AutoSize = true,
+        });
+        panel.Controls.Add(workspaces);
+        panel.Controls.Add(status);
+        panel.Controls.Add(start);
+        panel.Controls.Add(new Label { Text = "Expires in days", AutoSize = true });
+        panel.Controls.Add(days);
+
+        MailboxAccessRequest[] ActiveRequests() => mailbox.AccessRequests.Where(request => !request.Expired).ToArray();
+        bool HasSameCreator(MailboxAccessRequest[] active) =>
+            active.All(request => request.CreatorGroup.HasValue)
+                ? active.Select(request => request.CreatorGroup).Distinct().Count() != active.Length
+                : mailbox.HasSameCreatorAccessRequests;
+        var allowAll = new Button { Text = "Allow all", AutoSize = true };
+        var sameCreatorNote = new Label { Text = SameBotRequests, AutoSize = true, MaximumSize = new Size(420, 0) };
+        allowAll.Click += async (_, _) =>
+        {
+            var active = ActiveRequests();
+            if (!CanAllow() || active.Length < 2 || HasSameCreator(active) ||
+                workspaces.SelectedItem is not MailboxWorkspace workspace) return;
+            var command = new
+            {
+                action = "allow_all_access", requestIds = active.Select(request => request.Id).ToArray(),
+                scope = Scope(workspace),
+            };
+            await SendCommandAsync(new { version = 1, type = "mailbox_access", command });
+        };
+        panel.Controls.Add(allowAll);
+        panel.Controls.Add(sameCreatorNote);
+
+        var actions = new List<(MailboxAccessRequest Request, FlowLayoutPanel Card, Button Allow, Button Dismiss)>();
+        foreach (var request in mailbox.AccessRequests)
+        {
+            var card = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true };
+            var heading = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
+            heading.Controls.Add(new Label
+            {
+                Text = StringInfo.GetNextTextElement(request.Name).ToUpperInvariant(), Size = new Size(32, 32),
+                TextAlign = ContentAlignment.MiddleCenter, ForeColor = SystemColors.HighlightText,
+                BackColor = SystemColors.Highlight, UseMnemonic = false,
+            });
+            heading.Controls.Add(new Label
+            {
+                Text = $"{request.Name} wants access", AutoSize = true, UseMnemonic = false,
+                MaximumSize = new Size(420, 0), Margin = new Padding(3, 7, 3, 0),
+            });
+            card.Controls.Add(heading);
+            if (request.NameFromBot)
+                card.Controls.Add(new Label { Text = "Name given by the Bot", AutoSize = true });
+            if (request.SessionSuffix is { } suffix && request.CheckedInAt is long checkedInAt)
+            {
+                var time = DateTimeOffset.FromUnixTimeMilliseconds(checkedInAt).ToLocalTime().ToString("t", CultureInfo.CurrentCulture);
+                card.Controls.Add(new Label { Text = $"Session …{suffix} · {time}", AutoSize = true });
+            }
+            if (request.ReplacesGrant)
+                card.Controls.Add(new Label { Text = "Allowing replaces this Bot's current grant", AutoSize = true });
+            var row = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
+            var allow = new Button { Text = "Allow", AccessibleName = $"Allow {request.Name}", AutoSize = true };
+            var dismiss = new Button { Text = "Dismiss", AccessibleName = $"Dismiss {request.Name}", AutoSize = true };
+            allow.Click += async (_, _) =>
+            {
+                if (!CanAllow() || request.Expired || workspaces.SelectedItem is not MailboxWorkspace workspace) return;
+                var command = new { action = "allow_access", requestId = request.Id, scope = Scope(workspace) };
+                await SendCommandAsync(new { version = 1, type = "mailbox_access", command });
+            };
+            dismiss.Click += async (_, _) =>
+            {
+                if (request.Expired) return;
+                var command = new { action = "dismiss_access", requestId = request.Id };
+                await SendCommandAsync(new { version = 1, type = "mailbox_access", command });
+            };
+            row.Controls.Add(allow);
+            row.Controls.Add(dismiss);
+            card.Controls.Add(row);
+            panel.Controls.Add(card);
+            actions.Add((request, card, allow, dismiss));
+        }
+
+        void UpdateAccessActions()
+        {
+            var canAllow = CanAllow();
+            var active = ActiveRequests();
+            var sameCreator = HasSameCreator(active);
+            panel.Visible = active.Length > 0;
+            allowAll.Visible = active.Length > 1;
+            allowAll.Enabled = canAllow && active.Length > 1 && !sameCreator;
+            sameCreatorNote.Visible = active.Length > 1 && sameCreator;
+            foreach (var action in actions)
+            {
+                var expired = action.Request.Expired;
+                action.Allow.Enabled = canAllow && !expired;
+                action.Dismiss.Enabled = !expired;
+                action.Card.Visible = !expired;
+            }
+        }
+        workspaces.SelectedIndexChanged += (_, _) =>
+        {
+            accessWorkspaceId = (workspaces.SelectedItem as MailboxWorkspace)?.Id;
+            UpdateAccessActions();
+        };
+        status.CheckedChanged += (_, _) => { accessStatus = status.Checked; UpdateAccessActions(); };
+        start.CheckedChanged += (_, _) => { accessStart = start.Checked; UpdateAccessActions(); };
+        days.ValueChanged += (_, _) => accessDays = days.Value;
+
+        var timer = new System.Windows.Forms.Timer { Interval = 1000 };
+        timer.Tick += (_, _) => UpdateAccessActions();
+        panel.Disposed += (_, _) => timer.Dispose();
+        mailboxPanel.Controls.Add(panel);
+        UpdateAccessActions();
+        timer.Start();
+    }
+
+    private void RenderManualMailboxGrant(List<MailboxWorkspace> availableWorkspaces)
+    {
+        var disclosure = new CheckBox
+        {
+            Text = "Add manually", Appearance = Appearance.Button, AutoSize = true, Checked = manualGrantExpanded,
+        };
+        var panel = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, Visible = manualGrantExpanded,
+        };
+        disclosure.CheckedChanged += (_, _) => panel.Visible = manualGrantExpanded = disclosure.Checked;
+        mailboxPanel.Controls.Add(disclosure);
+        mailboxPanel.Controls.Add(panel);
         var botId = new TextBox { Width = 380, PlaceholderText = "Bot ID", AccessibleName = "Bot ID" };
         var userId = new TextBox { Width = 380, PlaceholderText = "Devin creator user ID", AccessibleName = "Devin creator user ID" };
         var session = new TextBox { Width = 380, PlaceholderText = "Cloud session ID", AccessibleName = "Cloud session ID" };
         var workspaces = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 380, AccessibleName = "Workspace" };
         var workspaceId = new TextBox { ReadOnly = true, Width = 440, AccessibleName = "Selected workspace ID" };
-        foreach (var workspace in mailbox.Workspaces) workspaces.Items.Add(workspace);
-        workspaces.SelectedIndexChanged += (_, _) => workspaceId.Text = (workspaces.SelectedItem as MailboxWorkspace)?.Id ?? "";
+        foreach (var workspace in availableWorkspaces) workspaces.Items.Add(workspace);
         var status = new CheckBox { Text = "Read workspace status", AutoSize = true, Checked = true };
         var start = new CheckBox { Text = "Request starts (iPhone approval required)", AutoSize = true };
         var days = new NumericUpDown { Minimum = 1, Maximum = 30, Value = 1, AccessibleName = "Expires in days" };
         var grantButton = new Button { Text = "Save grant", AutoSize = true };
+        var validation = new Label { AutoSize = true, MaximumSize = new Size(470, 0), AccessibleName = "Grant validation" };
+        var botIdEdited = false;
+        string? GrantError() => GetManualGrantError(
+            botId.Text.Trim(), userId.Text.Trim(), session.Text.Trim(),
+            (workspaces.SelectedItem as MailboxWorkspace)?.Id, status.Checked, start.Checked, days.Value
+        );
+        void UpdateManualGrant()
+        {
+            var error = GrantError();
+            validation.Text = error ?? "";
+            validation.Visible = botIdEdited && error is not null;
+            grantButton.Enabled = error is null;
+        }
+        botId.TextChanged += (_, _) =>
+        {
+            botIdEdited = true;
+            UpdateManualGrant();
+        };
+        userId.TextChanged += (_, _) => UpdateManualGrant();
+        session.TextChanged += (_, _) => UpdateManualGrant();
+        workspaces.SelectedIndexChanged += (_, _) =>
+        {
+            workspaceId.Text = (workspaces.SelectedItem as MailboxWorkspace)?.Id ?? "";
+            UpdateManualGrant();
+        };
+        status.CheckedChanged += (_, _) => UpdateManualGrant();
+        start.CheckedChanged += (_, _) => UpdateManualGrant();
+        days.ValueChanged += (_, _) => UpdateManualGrant();
         grantButton.Click += async (_, _) =>
         {
-            if (workspaces.SelectedItem is not MailboxWorkspace workspace || (!status.Checked && !start.Checked))
-            {
-                mailboxNotice.Text = "Choose a workspace and at least one action.";
-                return;
-            }
+            if (workspaces.SelectedItem is not MailboxWorkspace workspace || GrantError() is not null) return;
             await SendCommandAsync(new
             {
                 version = 1,
@@ -639,16 +842,34 @@ internal sealed class ConnectorForm : Form
                 },
             });
         };
-        mailboxPanel.Controls.Add(botId);
-        mailboxPanel.Controls.Add(userId);
-        mailboxPanel.Controls.Add(session);
-        mailboxPanel.Controls.Add(workspaces);
-        mailboxPanel.Controls.Add(workspaceId);
-        mailboxPanel.Controls.Add(status);
-        mailboxPanel.Controls.Add(start);
-        mailboxPanel.Controls.Add(new Label { Text = "Expires in days", AutoSize = true });
-        mailboxPanel.Controls.Add(days);
-        mailboxPanel.Controls.Add(grantButton);
+        panel.Controls.Add(botId);
+        panel.Controls.Add(userId);
+        panel.Controls.Add(session);
+        panel.Controls.Add(workspaces);
+        panel.Controls.Add(workspaceId);
+        panel.Controls.Add(status);
+        panel.Controls.Add(start);
+        panel.Controls.Add(new Label { Text = "Expires in days", AutoSize = true });
+        panel.Controls.Add(days);
+        panel.Controls.Add(validation);
+        panel.Controls.Add(grantButton);
+        UpdateManualGrant();
+    }
+
+    private static string? GetManualGrantError(string botId, string userId, string sessionId, string? workspaceId,
+        bool status, bool start, decimal days)
+    {
+        if (!Regex.IsMatch(botId, @"\Abot-[A-Za-z0-9_-]{1,124}\z"))
+            return "Bot ID must start with bot- and contain 5 to 128 letters, numbers, hyphens, or underscores.";
+        if (!Regex.IsMatch(userId, @"\A[A-Za-z0-9_-]{1,128}\z"))
+            return "Devin creator user ID must contain 1 to 128 letters, numbers, hyphens, or underscores.";
+        if (!Regex.IsMatch(sessionId, @"\Adevin-[A-Za-z0-9_-]{0,122}\z"))
+            return "Cloud session ID must start with devin- and contain at most 128 letters, numbers, hyphens, or underscores.";
+        if (workspaceId is null || !Regex.IsMatch(workspaceId, @"\Aworkspace_[A-Za-z0-9_-]{43}\z"))
+            return "Choose an available workspace.";
+        if (!status && !start) return "Choose at least one action.";
+        if (days is < 1 or > 30 || days != decimal.Truncate(days)) return "Enter an expiry from 1 to 30 days.";
+        return null;
     }
 
     private void RenderQr(string payload)
@@ -1141,6 +1362,21 @@ internal sealed class ConnectorMailbox
     [JsonPropertyName("tag")] public required string Tag { get; init; }
     [JsonPropertyName("workspaces")] public List<MailboxWorkspace> Workspaces { get; init; } = [];
     [JsonPropertyName("grants")] public List<MailboxGrant> Grants { get; init; } = [];
+    [JsonPropertyName("accessRequests")] public List<MailboxAccessRequest> AccessRequests { get; init; } = [];
+    [JsonPropertyName("hasSameCreatorAccessRequests")] public bool HasSameCreatorAccessRequests { get; init; }
+}
+
+internal sealed class MailboxAccessRequest
+{
+    [JsonPropertyName("id")] public required string Id { get; init; }
+    [JsonPropertyName("name")] public required string Name { get; init; }
+    [JsonPropertyName("nameFromBot")] public bool NameFromBot { get; init; }
+    [JsonPropertyName("sessionSuffix")] public string? SessionSuffix { get; init; }
+    [JsonPropertyName("checkedInAt")] public long? CheckedInAt { get; init; }
+    [JsonPropertyName("creatorGroup")] public int? CreatorGroup { get; init; }
+    [JsonPropertyName("replacesGrant")] public bool ReplacesGrant { get; init; }
+    [JsonPropertyName("expiresAt")] public long ExpiresAt { get; init; }
+    public bool Expired => ExpiresAt <= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 }
 
 internal sealed class MailboxWorkspace

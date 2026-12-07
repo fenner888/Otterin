@@ -43,7 +43,11 @@ export const connectorCommandSchema = z.discriminatedUnion('type', [
     .strict(),
   z.object({ version: z.literal(CONNECTOR_IPC_VERSION), type: z.literal('shutdown') }).strict(),
   z.object({ version: z.literal(CONNECTOR_IPC_VERSION), type: z.literal('reset') }).strict(),
-  z.object({ version: z.literal(CONNECTOR_IPC_VERSION), type: z.literal('mailbox_list') }).strict(),
+  z.object({
+    version: z.literal(CONNECTOR_IPC_VERSION),
+    type: z.literal('mailbox_list'),
+    accessRequestDetails: z.boolean().optional(),
+  }).strict(),
   z.object({ version: z.literal(CONNECTOR_IPC_VERSION), type: z.literal('mailbox_access'), command: mailboxAccessCommandSchema }).strict(),
   z.object({ version: z.literal(CONNECTOR_IPC_VERSION), type: z.literal('mailbox_disconnect') }).strict(),
   z.object({ version: z.literal(CONNECTOR_IPC_VERSION), type: z.literal('mailbox_configure'), credentials: mailboxCredentialsSchema }).strict(),

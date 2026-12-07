@@ -275,7 +275,7 @@ export class BotMailbox {
 
   async view(includeAccessRequestDetails = false): Promise<MailboxPhoneState> {
     return {
-      ...(await this.publicView(includeAccessRequestDetails)),
+      ...(await this.publicView({ includeAccessRequestDetails, includeDesktopHints: false })),
       pending: this.livePending().map(({ id, botId, workspaceName, prompt, expiresAt }) => ({
         id,
         botId,
@@ -286,7 +286,7 @@ export class BotMailbox {
     };
   }
 
-  async publicView(includeAccessRequestDetails = true) {
+  async publicView({ includeAccessRequestDetails = true, includeDesktopHints = true } = {}) {
     const state = this.registry.mailboxState();
     const { credentials, grants } = state;
     const options = credentials ? await this.workspaceOptions() : [];
@@ -297,6 +297,7 @@ export class BotMailbox {
       configured: Boolean(credentials),
       phoneManagement: Boolean(credentials?.phoneManagement),
       tag: this.tag,
+      ...(includeDesktopHints ? { hasSameCreatorAccessRequests: creators.length !== requests.length } : {}),
       accessRequests: requests
         .map(({ id, name, nameFromBot, expiresAt, userId, cloudSessionId }) => ({
           id, name, nameFromBot, expiresAt,

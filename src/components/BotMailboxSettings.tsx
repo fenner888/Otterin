@@ -244,25 +244,34 @@ function MailboxSheet({ computer, close }: { computer: PairedComputerSummary; cl
     }
   }
 
+  const parsedGrant = phoneBotGrantInputSchema.safeParse({
+    botId: botId.trim(),
+    userId: userId.trim(),
+    cloudSessionId: cloudSessionId.trim(),
+    workspaceId,
+    status,
+    start,
+    durationDays: /^([1-9]|[12][0-9]|30)$/.test(days) ? Number(days) : NaN,
+  });
+  const grantField = parsedGrant.error?.issues[0]?.path[0];
+  const grantError =
+    grantField === 'botId'
+      ? 'Bot ID must start with bot- and contain 5 to 128 letters, numbers, hyphens, or underscores.'
+      : grantField === 'userId'
+        ? 'Devin creator user ID must contain 1 to 128 letters, numbers, hyphens, or underscores.'
+        : grantField === 'cloudSessionId'
+          ? 'Cloud session ID must start with devin- and contain at most 128 letters, numbers, hyphens, or underscores.'
+          : grantField === 'workspaceId' ||
+              !mailbox?.workspaces.some((workspace) => workspace.id === workspaceId)
+            ? 'Choose an available workspace.'
+            : grantField === 'durationDays'
+              ? 'Enter an expiry from 1 to 30 days.'
+              : !status && !start
+                ? 'Choose at least one action.'
+                : undefined;
+
   function save() {
-    if (!/^([1-9]|[12][0-9]|30)$/.test(days)) {
-      setError('Enter an expiry from 1 to 30 days.');
-      return;
-    }
-    const grant = phoneBotGrantInputSchema.safeParse({
-      botId: botId.trim(),
-      userId: userId.trim(),
-      cloudSessionId: cloudSessionId.trim(),
-      workspaceId,
-      status,
-      start,
-      durationDays: Number(days),
-    });
-    if (!grant.success) {
-      setError('Enter both IDs, the Cloud session ID, a workspace, and at least one action.');
-      return;
-    }
-    send({ action: 'grant', grant: grant.data });
+    if (parsedGrant.success && !grantError) send({ action: 'grant', grant: parsedGrant.data });
   }
 
   const inputClass = 'rounded-button bg-surface1 px-3 py-2 text-text-hi text-text14';
@@ -415,7 +424,6 @@ function MailboxSheet({ computer, close }: { computer: PairedComputerSummary; cl
                           className={inputClass}
                           autoCapitalize="none"
                           autoCorrect={false}
-                          maxLength={128}
                           value={value}
                           onChangeText={update}
                         />
@@ -439,7 +447,16 @@ function MailboxSheet({ computer, close }: { computer: PairedComputerSummary; cl
                         selected={start}
                         onPress={() => setStart(!start)}
                       />
-                      <MailboxButton label="Save grant" disabled={busy} onPress={save} />
+                      {grantError && (
+                        <Text accessibilityRole="alert" className="text-failed text-text14">
+                          {grantError}
+                        </Text>
+                      )}
+                      <MailboxButton
+                        label="Save grant"
+                        disabled={busy || !parsedGrant.success || Boolean(grantError)}
+                        onPress={save}
+                      />
                     </>
                   )}
                 </>

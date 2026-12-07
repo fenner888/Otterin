@@ -292,7 +292,9 @@ export class ConnectorController {
             this.write({
               version: CONNECTOR_IPC_VERSION,
               type: 'mailbox',
-              mailbox: mailboxPublicStateSchema.parse(await mailbox.publicView()),
+              mailbox: mailboxPublicStateSchema.parse(await mailbox.publicView({
+                includeAccessRequestDetails: command.type === 'mailbox_list' ? command.accessRequestDetails : undefined,
+              })),
             });
           } catch (error) {
             const code = error instanceof MailboxAccessUnavailableError ? 'mailbox_access_unavailable'

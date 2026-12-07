@@ -158,7 +158,7 @@ export async function disconnectCloud(): Promise<void> {
 }
 
 export async function requestCloud(
-  path: `/sessions${string}`,
+  path: `/sessions${string}` | `/repositories${string}`,
   { signal, body }: { signal?: AbortSignal; body?: { prompt: string } | { message: string } } = {},
 ): Promise<unknown> {
   if (!credentials || !useCloudAccess.getState().enabled || signal?.aborted) {
@@ -194,9 +194,11 @@ export async function requestCloud(
       throw new Error('Devin is rate limiting requests. Try again later.');
     if (!response.ok)
       throw new Error(
-        body === undefined
-          ? 'Could not load the Cloud session data.'
-          : 'Devin did not accept the handoff.',
+        body !== undefined
+          ? 'Devin did not accept the handoff.'
+          : path.startsWith('/repositories')
+            ? 'Could not load repositories from Devin.'
+            : 'Could not load the Cloud session data.',
       );
     try {
       const data: unknown = await response.json();
