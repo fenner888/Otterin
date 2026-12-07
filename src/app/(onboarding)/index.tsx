@@ -3,6 +3,7 @@ import { Image, Pressable, ScrollView, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 
+import { CloudAccessSettings } from '@auth/CloudAccessSettings';
 import { OnboardingProgress } from '@components/onboarding/OnboardingProgress';
 import { branding } from '@lib/branding';
 import { useTheme } from '@theme/index';
@@ -74,6 +75,8 @@ export default function WelcomeScreen() {
           >
             <Text className="text-text-always-white text-text16 font-semibold">Get started</Text>
           </Pressable>
+
+          <CloudAccessSettings signOutOnly />
 
           <Text className="text-text-low text-text11 text-center leading-4 mt-4 px-3">
             {branding.disclaimer}

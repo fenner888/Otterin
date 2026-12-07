@@ -10,9 +10,11 @@ After you pair and approve an iPhone, Otterin can request minimized Devin sessio
 
 When you use dictation, microphone audio is transcribed on the iPhone and is never uploaded. The resulting transcript becomes ordinary editable composer text and is sent only if you choose to send the prompt or message. Scribe uses Apple Intelligence on-device when available, with a deterministic on-device template fallback.
 
-Otterin stores paired-device keys in the system Keychain. App preferences, compose drafts, session context, and the local session read cache stay on this device. Otterin does not store Devin sign-in credentials.
+Otterin stores paired-device keys in the system Keychain. App preferences, compose drafts, session context, and the local session read cache stay on this device.
 
-Wiping local data removes paired-Mac keys and cached session data from this iPhone. Local-session responses may be held in memory and in the local session cache. The independently stored appearance choice may remain.
+Cloud access is off by default. If you enable it, Otterin stores your Devin personal access token and organization ID in the device Keychain and sends the token only to Devin over HTTPS to retrieve the organization's Cloud sessions and messages. Cloud results are held in memory, not persisted by Otterin. Local session content is not sent to Devin by this feature. Turning Cloud access off removes the stored token and clears the Cloud results from the app.
+
+Wiping local data removes paired-Mac keys, any stored Cloud credentials, and cached session data from this iPhone. Local-session responses may be held in memory and in the local session cache. The independently stored appearance choice may remain.
 
 ## Analytics, crash reports, and notifications
 
@@ -44,7 +46,7 @@ Camera access is requested only when you choose to scan a Connector QR code. You
 
 ## Data sharing and sale
 
-Otterin does not sell personal data, use data for advertising, or track users across other companies' apps and websites. Session traffic goes directly between an explicitly paired computer and the iPhone; Tailscale supplies private-network transport, and Expo may receive app-update request data as described above.
+Otterin does not sell personal data, use data for advertising, or track users across other companies' apps and websites. Local session traffic goes directly between an explicitly paired computer and the iPhone; Tailscale supplies private-network transport. If you enable Cloud access, Cloud session traffic goes directly between the iPhone and Devin. Expo may receive app-update request data as described above.
 
 ## Contact
 
