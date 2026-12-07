@@ -1501,6 +1501,10 @@ export async function getComputerBridgeFeatures(bridgeId: string): Promise<Compu
   return (await openComputerBridge(bridgeId)).getFeatures();
 }
 
+export function invalidateComputerBridgeFeatures(bridgeId: string): void {
+  bridgeFeaturesCache.delete(bridgeId);
+}
+
 export async function getComputerBridgePresentation(
   bridgeId: string,
 ): Promise<ComputerBridgePresentation | null> {

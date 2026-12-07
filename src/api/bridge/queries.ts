@@ -1,10 +1,11 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { AppState } from 'react-native';
 
 import { useConnections } from '@auth/ConnectionContext';
 import {
   ComputerBridgeError,
   getComputerBridgeFeatures,
+  invalidateComputerBridgeFeatures,
   getComputerBridgeHealth,
   cancelComputerSession,
   getComputerSessionActivity,
@@ -395,9 +396,29 @@ export function useComputerSessionAccess(bridgeId: string, enabled = true) {
   });
 }
 
+function computerBridgeFeaturesQueryKey(bridgeId: string) {
+  return ['computerBridgeFeatures', bridgeId] as const;
+}
+
+function refreshFeaturesAfterAutoApproveRejection(
+  queryClient: QueryClient,
+  bridgeId: string,
+  error: unknown,
+  autoApprove?: boolean,
+): void {
+  if (
+    autoApprove === true &&
+    error instanceof ComputerBridgeError &&
+    error.code === 'authorization_failed'
+  ) {
+    invalidateComputerBridgeFeatures(bridgeId);
+    queryClient.invalidateQueries({ queryKey: computerBridgeFeaturesQueryKey(bridgeId) }).catch(() => {});
+  }
+}
+
 export function useComputerBridgeFeatures(bridgeId: string, enabled = true) {
   return useQuery({
-    queryKey: ['computerBridgeFeatures', bridgeId],
+    queryKey: computerBridgeFeaturesQueryKey(bridgeId),
     queryFn: () => getComputerBridgeFeatures(bridgeId),
     enabled,
     staleTime: 60_000,
@@ -406,9 +427,12 @@ export function useComputerBridgeFeatures(bridgeId: string, enabled = true) {
 }
 
 export function usePromptComputerSession(bridgeId: string, sessionId: string) {
+  const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (input: { text: string; modelId?: string; autoApprove?: boolean }) =>
       promptComputerSession(bridgeId, sessionId, input.text, input.modelId, input.autoApprove),
+    onError: (error, input) =>
+      refreshFeaturesAfterAutoApproveRejection(queryClient, bridgeId, error, input.autoApprove),
   });
 }
 
@@ -451,6 +475,7 @@ export function useComputerCreateOptions(bridgeId: string, enabled = true) {
 }
 
 export function useCreateComputerSession(bridgeId: string) {
+  const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (input: {
       workspaceId: string;
@@ -458,5 +483,7 @@ export function useCreateComputerSession(bridgeId: string) {
       text: string;
       autoApprove?: boolean;
     }) => createComputerSession(bridgeId, input),
+    onError: (error, input) =>
+      refreshFeaturesAfterAutoApproveRejection(queryClient, bridgeId, error, input.autoApprove),
   });
 }
