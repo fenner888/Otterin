@@ -5,6 +5,7 @@
   "private": true,
   "license": "MIT",
   "scripts": {
+    "postinstall": "node scripts/security/patch-expo-cli-tar.mjs",
     "start": "expo start",
     "android": "expo run:android",
     "ios": "expo run:ios",
@@ -111,7 +112,7 @@
       "decode-uri-component": "npm:@marmelab/decode-uri-component@0.2.3"
     },
     "@expo/cli@54.x": {
-      "tar": "7.5.24"
+      "tar": "8.1.4"
     },
     "undici": "6.29.1",
     "uuid": "11.1.1",
