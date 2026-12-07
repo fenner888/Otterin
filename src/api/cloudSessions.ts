@@ -23,11 +23,6 @@ const handoffTextSchema = z
   .max(2500)
   .refine((text) => text.trim().length > 0);
 
-export const frankie = {
-  botId: 'bot-3a27bf35ea634f0994a0f0cb545b23fe',
-  userId: 'service-user-abc8bc2538054c07ba107dbea4bb8b9e',
-} as const;
-
 const cloudSessionSchema = z.object({
   session_id: sessionIdSchema,
   url: z.string().max(2048),
@@ -113,7 +108,6 @@ export async function sendCloudHandoff(
 }
 
 export function cloudBotId(session: CloudSession): string | undefined {
-  if (session.user_id === frankie.userId) return frankie.botId;
   for (const candidate of [session.bot_id, session.service_user_id, session.user_id]) {
     const parsed = botIdSchema.safeParse(candidate);
     if (parsed.success) return parsed.data;

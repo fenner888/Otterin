@@ -3,7 +3,7 @@ import { act, fireEvent, render, waitFor, within } from '@testing-library/react-
 import React from 'react';
 import { AppState, Modal, type AppStateStatus } from 'react-native';
 
-import { frankie, listCloudSessions, sendCloudHandoff } from '@api/cloudSessions';
+import { listCloudSessions, sendCloudHandoff } from '@api/cloudSessions';
 import { ComputerHandoffSheet } from '@components/sessions/ComputerHandoffSheet';
 
 const mockPush = jest.fn();
@@ -24,7 +24,7 @@ const session = {
   session_id: 'frankie-session',
   url: '',
   status: 'running',
-  user_id: frankie.userId,
+  service_user_id: 'service-user-test',
   title: 'Frankie task',
 };
 
@@ -89,6 +89,7 @@ describe('Local handoff preview', () => {
     const { screen } = setup();
     fireEvent.press(screen.getByText('Existing Bot session'));
     await screen.findByText('Frankie task');
+    expect(screen.getByText(`service-user-test · ${session.session_id}`)).toBeTruthy();
     fireEvent.press(screen.getByRole('button', { name: 'Confirm handoff' }));
     expect(sendCloudHandoff).not.toHaveBeenCalled();
     fireEvent.press(screen.getByText('Frankie task'));
