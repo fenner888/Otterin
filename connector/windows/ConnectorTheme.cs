@@ -136,9 +136,6 @@ internal sealed class ConnectorPage : FlowLayoutPanel
         FlowDirection = FlowDirection.TopDown;
         WrapContents = false;
         AutoScroll = true;
-        // FlowLayoutPanel's bottom padding is not included in its scroll extent.
-        // Reserve trailing space so the last wrapped caption can scroll fully into view.
-        AutoScrollMargin = new Size(0, 24);
         Padding = new Padding(24, 20, 24, 24);
         BackColor = ConnectorTheme.Canvas;
     }
@@ -152,6 +149,20 @@ internal sealed class ConnectorPage : FlowLayoutPanel
             finally { fitting = false; }
         }
         base.OnLayout(levent);
+        FitScrollExtent();
+    }
+
+    // FlowLayoutPanel's scroll range stops short of the last child's margin and the bottom padding.
+    // A new minimum set during layout only reaches the scrollbar on the next pass, so queue one.
+    private void FitScrollExtent()
+    {
+        var bottom = 0;
+        foreach (Control child in Controls)
+            if (child.Visible) bottom = Math.Max(bottom, child.Bottom + child.Margin.Bottom);
+        var extent = new Size(0, bottom - AutoScrollPosition.Y + Padding.Bottom);
+        if (AutoScrollMinSize == extent) return;
+        AutoScrollMinSize = extent;
+        if (IsHandleCreated) BeginInvoke(PerformLayout);
     }
 
     private static void FitColumn(Control parent, int width)
