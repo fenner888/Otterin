@@ -25,7 +25,7 @@ const handoffSchema = z
       .trim()
       .regex(/^[\w.-]+\/[\w.-]+$/)
       .max(160),
-    branch: z.string().max(160).refine(isGitBranchName),
+    branch: z.string().trim().max(160).refine(isGitBranchName),
     summary: z.string().trim().min(1).max(1800),
   })
   .strict();

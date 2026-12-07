@@ -39,8 +39,8 @@ function setup() {
       <ComputerHandoffSheet workspaceName="otterin" onClose={onClose} />
     </QueryClientProvider>,
   );
-  fireEvent.changeText(screen.getByLabelText('Repository'), 'mark/otterin');
-  fireEvent.changeText(screen.getByLabelText('Branch'), 'feature/handoff');
+  fireEvent.changeText(screen.getByLabelText('Repository'), '  mark/otterin ');
+  fireEvent.changeText(screen.getByLabelText('Branch'), '  feature/handoff ');
   fireEvent.changeText(screen.getByLabelText('Handoff summary'), 'Continue tests.');
   return { screen, onClose };
 }
