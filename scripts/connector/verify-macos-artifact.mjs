@@ -23,7 +23,7 @@ const outputRoot = resolve(repositoryRoot, 'artifacts', 'connector');
 const architecture = arch() === 'arm64' ? 'arm64' : arch() === 'x64' ? 'x64' : null;
 const appName = 'Otterin Connector.app';
 const appRoot = resolve(outputRoot, appName);
-const dmgPath = resolve(outputRoot, `Otterin-Connector-0.1.21-macos-${architecture}.dmg`);
+const dmgPath = resolve(outputRoot, `Otterin-Connector-0.1.22-macos-${architecture}.dmg`);
 const checksumPath = `${dmgPath}.sha256`;
 const auditPath = resolve(outputRoot, 'verification-audit.json');
 const expectedLicense = readFileSync(resolve(repositoryRoot, 'LICENSE'), 'utf8');
@@ -101,7 +101,7 @@ function validateApp(app) {
   if (plistValue(app, 'CFBundleIdentifier') !== 'com.devinx.connector') {
     throw new Error('Unexpected Connector bundle identifier');
   }
-  if (plistValue(app, 'CFBundleShortVersionString') !== '0.1.21') {
+  if (plistValue(app, 'CFBundleShortVersionString') !== '0.1.22') {
     throw new Error('Unexpected Connector marketing version');
   }
   if (
