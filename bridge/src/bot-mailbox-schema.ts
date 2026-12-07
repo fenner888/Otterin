@@ -19,6 +19,8 @@ const accessRequestSchema = z.object({
 }).strict();
 const publicAccessRequestSchema = accessRequestSchema.pick({
   id: true, name: true, nameFromBot: true, expiresAt: true,
+}).extend({
+  replacesGrant: z.boolean().optional(),
 });
 export const mailboxHelloSchema = z.object({
   action: z.literal('hello'),
@@ -118,6 +120,7 @@ export const mailboxPublicStateSchema = z
     tag: id,
     grants: z.array(botGrantInputSchema).max(maximumBotGrants),
     accessRequests: z.array(publicAccessRequestSchema).max(maximumBotAccessRequests).optional(),
+    hasSameCreatorAccessRequests: z.boolean().optional(),
     workspaces: z
       .array(z.object({ id: mailboxWorkspaceSchema, name: z.string().max(160) }))
       .max(25),

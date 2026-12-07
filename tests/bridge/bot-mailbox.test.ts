@@ -294,7 +294,9 @@ describe('shared Bot mailbox', () => {
     );
     await f.mailbox.refresh();
     const [request] = (await f.mailbox.publicView()).accessRequests;
-    expect(request).toEqual({ id: expect.any(String), name: 'Fra nkie', nameFromBot: true, expiresAt: NOW + 300_000 });
+    expect(request).toEqual({
+      id: expect.any(String), name: 'Fra nkie', nameFromBot: true, expiresAt: NOW + 300_000, replacesGrant: false,
+    });
     expect(f.replies).toEqual([MARKER + '{"result":"pending"}']);
     expect(f.listSessions).not.toHaveBeenCalled();
     expect(f.createSession).not.toHaveBeenCalled();
@@ -338,16 +340,24 @@ describe('shared Bot mailbox', () => {
     });
     const initial = await f.mailbox.phoneCommand({ action: 'list' }, 'phone');
     expect(initial.accessRequests?.map(({ name }) => name)).toEqual(['Amber', 'Birch']);
+    expect(initial).not.toHaveProperty('hasSameCreatorAccessRequests');
+    expect((await f.mailbox.publicView()).hasSameCreatorAccessRequests).toBe(true);
     const [amberRequest, birchRequest] = initial.accessRequests!;
     const scope = { workspaceId: f.grant.workspaceId, durationDays: 1, status: true, start: false };
     await expect(f.mailbox.phoneCommand({
       action: 'allow_all_access', requestIds: [amberRequest!.id, birchRequest!.id], scope,
     }, 'phone')).rejects.toThrow();
+    expect((await f.mailbox.publicView()).grants).toEqual([]);
     const allowed = await f.mailbox.phoneCommand({
       action: 'allow_access', requestId: amberRequest!.id, scope,
     }, 'phone');
     expect(allowed.grants.map(({ cloudSessionId }) => cloudSessionId)).toEqual([amber!.sessionId]);
     expect(allowed.accessRequests).toEqual([birchRequest]);
+    expect(allowed.accessRequests?.[0]).not.toHaveProperty('replacesGrant');
+    expect(await f.mailbox.publicView()).toMatchObject({
+      accessRequests: [{ ...birchRequest, replacesGrant: true }],
+      hasSameCreatorAccessRequests: false,
+    });
 
     f.setSessions(...sessions.map(({ sessionId }) => f.session({ session_id: sessionId })));
     const restarted = await f.restart();
@@ -391,6 +401,7 @@ describe('shared Bot mailbox', () => {
       });
     });
     const state = await f.mailbox.phoneCommand({ action: 'list' }, 'phone');
+    expect((await f.mailbox.publicView()).hasSameCreatorAccessRequests).toBe(false);
     expect(state.accessRequests?.map(({ name, nameFromBot }) => [name, nameFromBot])).toEqual(
       sessionIds.map((_, i) => [`Title ${i}`, false]),
     );

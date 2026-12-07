@@ -183,3 +183,50 @@ describe('Windows Connector updates', () => {
     expect(source).toMatch(/private void ShowStoreInstallFallback\(\)\s*\{[^}]*releasesButton\.Visible = true;/);
   });
 });
+
+describe('Windows Connector Bot mailbox', () => {
+  const source = readFileSync(resolve(__dirname, '../../connector/windows/Program.cs'), 'utf8');
+
+  it('warns when allowing a request will replace a current grant', () => {
+    expect(source).toContain('[JsonPropertyName("replacesGrant")]');
+    expect(source).toMatch(/if \(request\.ReplacesGrant\)\s+panel\.Controls\.Add\(new Label \{ Text = "Allowing replaces this Bot's current grant"/);
+  });
+
+  it('offers owner decisions for waiting requests through the shared mailbox IPC', () => {
+    expect(source).toContain('[JsonPropertyName("accessRequests")]');
+    expect(source).toContain('Name given by the Bot');
+    expect(source).toContain('action = "allow_access", requestId = request.Id, scope = Scope(workspace)');
+    expect(source).toContain('action = "dismiss_access", requestId = request.Id');
+    expect(source).toContain('action = "allow_all_access", requestIds = mailbox.AccessRequests.Select(request => request.Id).ToArray()');
+    expect(source).toContain('workspaceId = workspace.Id, status = status.Checked, start = start.Checked, durationDays = (int)days.Value');
+    expect(source.match(/type = "mailbox_access", command/g)).toHaveLength(3);
+    expect(source).toContain('ExpiresAt <= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()');
+    expect(source).toContain('!mailbox.AccessRequests.Any(request => request.Expired)');
+    expect(source).toContain('action.Allow.Enabled = canAllow && !expired');
+    expect(source).toContain('action.Dismiss.Enabled = !expired');
+  });
+
+  it('blocks same-creator batches and brings bridge errors into view', () => {
+    expect(source).toContain('[JsonPropertyName("hasSameCreatorAccessRequests")]');
+    expect(source).toContain('Two requests come from the same Bot; allow them one at a time.');
+    expect(source).toContain('bool CanAllowAll() => CanAllow() && !mailbox.HasSameCreatorAccessRequests');
+    expect(source).toContain('allowAll.Enabled = CanAllowAll();');
+    expect(source).toContain('if (!CanAllowAll() || workspaces.SelectedItem is not MailboxWorkspace workspace) return;');
+    expect(source).toMatch(/case "error" when connectorEvent.Code == "mailbox_failed":\s+ShowMailboxError\(/);
+    expect(source).toContain('content.ScrollControlIntoView(mailboxNotice)');
+    expect(source).not.toContain('mailbox_access_unavailable');
+  });
+
+  it('copies a hello instruction and gates the manual grant on field validation', () => {
+    expect(source).toContain('Copy Bot check-in message');
+    expect(source).toContain('tagged {mailbox.Tag}');
+    expect(source).toContain('OTTERIN_MAILBOX_V1');
+    expect(source).toContain('Text = "Add manually"');
+    expect(source).toContain(String.raw`\Abot-[A-Za-z0-9_-]{1,124}\z`);
+    expect(source).toContain('var botIdEdited = false;');
+    expect(source).toMatch(/botId\.TextChanged \+= \(_, _\) =>\s*\{\s*botIdEdited = true;\s*UpdateManualGrant\(\);/);
+    expect(source).toContain('validation.Visible = botIdEdited && error is not null;');
+    expect(source).toContain('grantButton.Enabled = error is null');
+    expect(source).toContain('|| GrantError() is not null) return;');
+  });
+});
