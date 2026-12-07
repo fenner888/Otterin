@@ -102,16 +102,16 @@ export async function saveCloudBotMapping(
 ): Promise<void> {
   const result = botMappingSchema.safeParse({ label, id });
   if (!result.success) throw new Error('Enter a Bot label and a valid Devin user ID.');
-  const mappings = useCloudAccess.getState().botMappings;
-  await updateBotMappings([
-    ...mappings.filter(
-      (mapping) =>
-        mapping.label !== previousLabel &&
-        mapping.label !== result.data.label &&
-        mapping.id !== result.data.id,
-    ),
-    result.data,
-  ]);
+  const otherMappings = useCloudAccess
+    .getState()
+    .botMappings.filter((mapping) => mapping.label !== previousLabel);
+  if (otherMappings.some((mapping) => mapping.label === result.data.label)) {
+    throw new Error('That Bot label is already in use.');
+  }
+  if (otherMappings.some((mapping) => mapping.id === result.data.id)) {
+    throw new Error('That Devin user ID is already mapped.');
+  }
+  await updateBotMappings([...otherMappings, result.data]);
 }
 
 export async function removeCloudBotMapping(label: string): Promise<void> {

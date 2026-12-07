@@ -153,6 +153,31 @@ describe('Cloud access', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('rejects duplicate Bot labels and IDs without overwriting either mapping', async () => {
+    await connectCloud(credential, org);
+    await saveCloudBotMapping('First Bot', 'user-first');
+    await saveCloudBotMapping('Second Bot', 'user-second');
+    const writes = jest.mocked(storeSecret).mock.calls.length;
+
+    await expect(saveCloudBotMapping(' Second Bot ', 'user-first', 'First Bot')).rejects.toThrow(
+      'That Bot label is already in use.',
+    );
+    await expect(saveCloudBotMapping('First Bot', ' user-second ', 'First Bot')).rejects.toThrow(
+      'That Devin user ID is already mapped.',
+    );
+    await expect(saveCloudBotMapping('Second Bot', 'user-third')).rejects.toThrow(
+      'That Bot label is already in use.',
+    );
+    expect(storeSecret).toHaveBeenCalledTimes(writes);
+    expect(useCloudAccess.getState().botMappings).toEqual([
+      { label: 'First Bot', id: 'user-first' },
+      { label: 'Second Bot', id: 'user-second' },
+    ]);
+    await expect(
+      saveCloudBotMapping('First Bot', 'user-first', 'First Bot'),
+    ).resolves.toBeUndefined();
+  });
+
   it('aborts requests and stops new reads as soon as sign-out begins', async () => {
     await connectCloud(credential, org);
     let finish: (response: Response) => void = () => {};
