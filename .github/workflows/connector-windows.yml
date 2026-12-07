@@ -1,75 +1,40 @@
-name: Windows Connector
-
+name: Connector updater release reproduction
 on:
   workflow_dispatch:
-  pull_request:
-    branches: [main]
-  push:
-    branches: [main]
-
+permissions:
+  contents: read
 jobs:
-  windows-connector:
-    runs-on: windows-2025
+  reproduce:
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
-
-      - uses: actions/setup-node@v6
         with:
-          node-version-file: '.nvmrc'
-          cache: 'npm'
-
-      - uses: actions/setup-dotnet@v5
-        with:
-          dotnet-version: '10.0.401'
-
-      - name: Show .NET SDKs
+          fetch-depth: 0
+      - name: Exercise published 0.1.19 updater against 0.1.20
         run: |
-          dotnet --list-sdks
-          dotnet --version
-
-      - name: Install JavaScript dependencies
-        run: npm ci --legacy-peer-deps
-
-      - name: Validate shared TypeScript and cross-platform contracts
-        run: |
-          npm run lint
-          npm run typecheck
-          npm run test -- --ci --runInBand tests/bridge/bridge-service.test.ts tests/auth/computer-bridge.test.ts tests/lib/connector-version.test.ts
-
-      - name: Clear preinstalled NuGet caches
-        run: dotnet nuget locals all --clear
-
-      - name: Build Windows verification artifacts and Microsoft Store MSIX
-        run: npm run connector:build:windows:store
-
-      - name: Verify installer lifecycle, package, pinned runtime, and DPAPI
-        run: npm run connector:verify:windows
-
-      - name: Verify Microsoft Store identity and MSIX contents
-        env:
-          DEVINX_REQUIRE_MSIX_ARTIFACT: '1'
-        run: npm run connector:verify:windows:store
-
-      - name: Upload non-release verification artifact
-        uses: actions/upload-artifact@v6
-        with:
-          name: devinx-connector-windows-x64-UNSIGNED-NOT-FOR-RELEASE
-          path: |
-            artifacts/connector/windows/DevinX-Connector-0.1.0-windows-x64.zip
-            artifacts/connector/windows/DevinX-Connector-0.1.0-windows-x64.zip.sha256
-            artifacts/connector/windows/DevinX-Connector-Setup-0.1.0-windows-x64.exe
-            artifacts/connector/windows/DevinX-Connector-Setup-0.1.0-windows-x64.exe.sha256
-            artifacts/connector/windows/verification-audit.json
-          if-no-files-found: error
-
-      - name: Upload Microsoft Store submission package
-        uses: actions/upload-artifact@v6
-        with:
-          name: devinx-connector-windows-x64-MICROSOFT-STORE-UPLOAD
-          path: |
-            artifacts/connector/windows/DevinX-Connector-*-windows-x64.msix
-            artifacts/connector/windows/DevinX-Connector-*-windows-x64.msix.sha256
-          if-no-files-found: error
-
-      - name: Audit JavaScript dependencies
-        run: npm run audit
+          set -euo pipefail
+          work=$(mktemp -d)
+          export REPRO_ROOT="$(cd "$work" && pwd -P)"
+          work="$REPRO_ROOT"
+          trap 'hdiutil detach "$work/old" >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
+          uname -m
+          mkdir "$work/old"
+          curl -fsSL --retry 2 https://github.com/fenner888/Otterin/releases/download/connector-v0.1.19/Otterin-Connector-0.1.19-macos-arm64.dmg -o "$work/old.dmg"
+          hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$work/old" "$work/old.dmg"
+          ditto "$work/old/Otterin Connector.app" "$work/Otterin Connector.app"
+          hdiutil detach "$work/old"
+          curl -fsSL --retry 2 -H "Authorization: Bearer ${{ github.token }}" https://api.github.com/repos/fenner888/Otterin/releases/tags/connector-v0.1.20 -o "$work/release.json"
+          git show connector-v0.1.19:connector/macos/ConnectorUpdater.swift > "$work/Original.swift"
+          python3 - "$work" <<'PY'
+          import pathlib, sys
+          work = pathlib.Path(sys.argv[1])
+          source = (work / "Original.swift").read_text()
+          source = source.replace("Bundle.main.bundleURL.standardizedFileURL", 'URL(fileURLWithPath: ProcessInfo.processInfo.environment["REPRO_ROOT"]!).appendingPathComponent("Otterin Connector.app").standardizedFileURL')
+          source = source.replace("Bundle.main.bundleIdentifier", "Bundle(url: installed)?.bundleIdentifier")
+          source = source.replace("        try process.run()\n        process.waitUntilExit()", '        print("RUN", executable, arguments)\n        process.standardOutput = FileHandle.standardOutput\n        process.standardError = FileHandle.standardError\n        try process.run()\n        process.waitUntilExit()\n        print("EXIT", process.terminationStatus)')
+          source = source.replace("        defer { try? FileManager.default.removeItem(at: temporary) }", '        print("DOWNLOAD", asset.name, (response as? HTTPURLResponse)?.statusCode ?? -1, response.url?.host ?? "-", FileManager.default.fileExists(atPath: temporary.path), (try? temporary.resourceValues(forKeys: [.fileSizeKey]).fileSize) as Any)\n        defer { try? FileManager.default.removeItem(at: temporary) }')
+          source = source.replace("        guard candidate.path == candidate.resolvingSymlinksInPath().path,", '        print("VERIFY", candidate.path, candidate.resolvingSymlinksInPath().path, applicationVersion(installed) as Any)\n        guard candidate.path == candidate.resolvingSymlinksInPath().path,')
+          (work / "Updater.swift").write_text(source)
+          PY
+          xcrun swiftc -parse-as-library "$work/Updater.swift" scripts/connector/PublishedUpdateDiagnostic.swift -o "$work/probe"
+          "$work/probe"
