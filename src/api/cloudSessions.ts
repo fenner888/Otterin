@@ -132,7 +132,7 @@ export function cloudSessionStatus(session: CloudSession): string {
 export function cloudWebUrl(value: string): string | undefined {
   try {
     const url = new URL(value);
-    if (url.origin === 'https://app.devin.ai' && !url.username && !url.password) {
+    if (url.protocol === 'https:' && url.host === 'app.devin.ai' && !url.username && !url.password) {
       return url.toString();
     }
   } catch {

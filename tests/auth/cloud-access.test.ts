@@ -88,6 +88,9 @@ describe('Cloud access', () => {
     expect(cloudWebUrl(detail.url)).toBe(example.url);
     expect(cloudWebUrl('https://app.devin.ai.example.com/sessions/a')).toBeUndefined();
     expect(cloudWebUrl('https://foo@app.devin.ai/sessions/a')).toBeUndefined();
+    expect(cloudWebUrl('blob:https://app.devin.ai/session')).toBeUndefined();
+    expect(cloudWebUrl('http://app.devin.ai/sessions/a')).toBeUndefined();
+    expect(cloudWebUrl('https://app.devin.ai:444/sessions/a')).toBeUndefined();
     await expect(listCloudMessages('devin-abcdef')).resolves.toMatchObject({
       items: [{ message: 'Hi' }],
     });
