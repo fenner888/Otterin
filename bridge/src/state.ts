@@ -318,6 +318,10 @@ export class PersistentDeviceRegistry implements PairingDeviceRegistry {
     });
   }
 
+  flushWrites(): Promise<void> {
+    return this.writeQueue;
+  }
+
   private async commit(nextState: DesktopBridgeState): Promise<void> {
     await this.repository.save(nextState);
     this.state = cloneState(nextState);

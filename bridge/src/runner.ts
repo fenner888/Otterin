@@ -659,6 +659,7 @@ export class DesktopBridgeRunner {
   } | null = null;
   private started = false;
   private stopped = false;
+  private stopping: Promise<void> | null = null;
 
   constructor(
     private readonly optionsInput: DesktopBridgeRunnerOptions,
@@ -903,10 +904,14 @@ export class DesktopBridgeRunner {
     }
   }
 
-  async stop(): Promise<void> {
-    if (this.stopped) return;
+  stop(): Promise<void> {
+    this.stopping ??= this.stopResources();
+    return this.stopping;
+  }
+
+  private async stopResources(): Promise<void> {
     this.stopped = true;
-    this.mailbox?.stop();
+    const mailboxStop = this.mailbox?.stop();
     this.mailbox = null;
     const recovery = this.acpRecovery;
     if (recovery) await recovery.catch(() => false);
@@ -928,6 +933,7 @@ export class DesktopBridgeRunner {
     this.transport = null;
 
     const results = await Promise.allSettled([
+      mailboxStop ?? Promise.resolve(),
       listener?.stop() ?? Promise.resolve(),
       acp?.stop() ?? Promise.resolve(),
       history?.stop() ?? Promise.resolve(),

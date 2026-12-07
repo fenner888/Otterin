@@ -69,6 +69,7 @@ const messagePage = z.object({ ...pageFields, items: z.array(cloudMessage).max(2
 interface Registry {
   mailboxState(): MailboxState;
   updateMailbox(change: (current: MailboxState) => MailboxState | undefined): Promise<boolean>;
+  flushWrites(): Promise<void>;
 }
 
 type Pending = MailboxPhoneState['pending'][number] & {
@@ -147,12 +148,20 @@ export class BotMailbox {
     this.timer.unref();
   }
 
-  stop(): void {
+  stop(): Promise<void> {
     clearInterval(this.timer);
     this.lifetime.abort();
     this.pollController?.abort();
     this.pending.clear();
     this.cursors.clear();
+    return this.registry.flushWrites();
+  }
+
+  private updateState(change: (current: MailboxState) => MailboxState | undefined) {
+    if (this.lifetime.signal.aborted) return Promise.resolve(false);
+    return this.registry.updateMailbox((state) =>
+      this.lifetime.signal.aborted ? undefined : change(state),
+    );
   }
 
   async configure(input: unknown): Promise<void> {
@@ -163,11 +172,14 @@ export class BotMailbox {
     this.pending.clear();
     this.cursors.clear();
     try {
-      await this.registry.updateMailbox((state) => ({
-        ...state,
-        credentials,
-        ...(state.credentials?.orgId === credentials.orgId ? {} : { grants: [], processed: [] }),
-      }));
+      if (
+        !(await this.updateState((state) => ({
+          ...state,
+          credentials,
+          ...(state.credentials?.orgId === credentials.orgId ? {} : { grants: [], processed: [] }),
+        })))
+      )
+        throw new Error('Mailbox stopped');
     } finally {
       --this.changes;
     }
@@ -180,7 +192,8 @@ export class BotMailbox {
     this.pending.clear();
     this.cursors.clear();
     try {
-      await this.registry.updateMailbox(() => ({ grants: [], processed: [] }));
+      if (!(await this.updateState(() => ({ grants: [], processed: [] }))))
+        throw new Error('Mailbox stopped');
     } finally {
       --this.changes;
     }
@@ -232,7 +245,7 @@ export class BotMailbox {
       if (grant.expiresAt <= grantedAt || grant.expiresAt > grantedAt + maximumGrantMs) {
         throw new Error('Invalid grant expiry');
       }
-      const saved = await this.registry.updateMailbox((state) => {
+      const saved = await this.updateState((state) => {
         if (
           !state.credentials ||
           (deviceId && (!state.credentials.phoneManagement || !this.canApprove(deviceId)))
@@ -260,7 +273,7 @@ export class BotMailbox {
   async revoke(userId: string, deviceId?: string): Promise<void> {
     ++this.changes;
     try {
-      const revoked = await this.registry.updateMailbox((state) => {
+      const revoked = await this.updateState((state) => {
         if (deviceId && (!state.credentials?.phoneManagement || !this.canApprove(deviceId))) return;
         return { ...state, grants: state.grants.filter((entry) => entry.userId !== userId) };
       });
@@ -393,7 +406,7 @@ export class BotMailbox {
       .update(JSON.stringify([sessionId, message.event_id]))
       .digest('hex');
     const expiresAt = createdAt + freshnessMs;
-    const claimed = await this.registry.updateMailbox((state) => {
+    const claimed = await this.updateState((state) => {
       if (this.activeGrant(userId, revision)?.revision !== grant.revision || signal.aborted) return;
       const processed = state.processed.filter((entry) => entry.expiresAt > this.now());
       if (processed.length >= 1000 || processed.some((entry) => entry.id === id)) return;

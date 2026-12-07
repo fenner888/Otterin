@@ -18,9 +18,11 @@ async function fixture(path = '/Users/tester/workspace') {
   let stored: string | null = null;
   let now = NOW;
   let canApprove = true;
+  let beforeWrite: (() => Promise<void>) | undefined;
   const repository = new DesktopBridgeStateRepository({
     get: async () => stored,
     set: async (state) => {
+      await beforeWrite?.();
       stored = state;
     },
     delete: async () => {
@@ -106,6 +108,9 @@ async function fixture(path = '/Users/tester/workspace') {
   return {
     mailbox,
     registry,
+    onWrite: (hook?: () => Promise<void>) => {
+      beforeWrite = hook;
+    },
     repository,
     credentials,
     grant,
@@ -134,6 +139,37 @@ async function fixture(path = '/Users/tester/workspace') {
 }
 
 describe('shared Bot mailbox', () => {
+  it('drains in-flight protected writes and forbids new writes after stop', async () => {
+    const f = await fixture();
+    await f.enable();
+    let unblock!: () => void;
+    let started!: () => void;
+    const writing = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    f.onWrite(
+      () =>
+        new Promise<void>((resolve) => {
+          unblock = resolve;
+          started();
+        }),
+    );
+    const revocation = f.mailbox.revoke(USER);
+    await writing;
+    let stopped = false;
+    const stop = f.mailbox.stop().then(() => {
+      stopped = true;
+    });
+    await Promise.resolve();
+    expect(stopped).toBe(false);
+    unblock();
+    await Promise.all([stop, revocation]);
+    f.onWrite();
+    await f.repository.reset();
+    await expect(f.mailbox.configure(f.credentials)).rejects.toThrow('Mailbox stopped');
+    expect((await f.repository.loadOrCreate()).mailbox).toBeUndefined();
+  });
+
   it('does not make network requests without configuration or a live grant', async () => {
     const f = await fixture();
     await f.mailbox.poll();
