@@ -1,6 +1,8 @@
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 
@@ -32,7 +34,7 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
-        if (!OperatingSystem.IsWindows() || args.Length != 1)
+        if (!OperatingSystem.IsWindows() || args.Length == 0)
         {
             return 2;
         }
@@ -45,6 +47,11 @@ internal static class Program
 
         try
         {
+            if (args is ["validate-session-db", var databasePath])
+            {
+                return ValidateSessionDatabase(databasePath);
+            }
+            if (args.Length != 1) return 2;
             return args[0] switch
             {
                 "probe" => 0,
@@ -59,6 +66,98 @@ internal static class Program
         {
             return 1;
         }
+    }
+
+    private static int ValidateSessionDatabase(string databasePath)
+    {
+        var appData = Path.TrimEndingDirectorySeparator(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
+        var profile = Path.TrimEndingDirectorySeparator(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+        if (string.IsNullOrEmpty(appData) || !Path.IsPathFullyQualified(databasePath) ||
+            string.IsNullOrEmpty(profile) ||
+            !appData.StartsWith(profile + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(Path.GetPathRoot(databasePath), Path.GetPathRoot(appData), StringComparison.OrdinalIgnoreCase))
+        {
+            return 1;
+        }
+
+        var file = new FileInfo(Path.GetFullPath(databasePath));
+        if (!file.FullName.StartsWith(appData + Path.DirectorySeparatorChar,
+                StringComparison.OrdinalIgnoreCase) || file.FullName.AsSpan(2).Contains(':'))
+        {
+            return 1;
+        }
+
+        using var identity = WindowsIdentity.GetCurrent();
+        var trusted = new HashSet<SecurityIdentifier>
+        {
+            new(WellKnownSidType.LocalSystemSid, null),
+            new(WellKnownSidType.BuiltinAdministratorsSid, null),
+            identity.User ?? throw new InvalidOperationException(),
+        };
+
+        var ancestors = new Stack<DirectoryInfo>();
+        for (var directory = file.Directory; directory is not null; directory = directory.Parent)
+        {
+            ancestors.Push(directory);
+        }
+        foreach (var directory in ancestors)
+        {
+            if ((directory.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+            {
+                return 1;
+            }
+            if (directory.FullName.StartsWith(profile + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(directory.FullName, profile, StringComparison.OrdinalIgnoreCase))
+            {
+                if (!HasTrustedWriteAccess(directory.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access), trusted))
+                {
+                    return 1;
+                }
+            }
+        }
+
+        foreach (var suffix in new[] { "", "-wal", "-shm", "-journal" })
+        {
+            var entry = new FileInfo(file.FullName + suffix);
+            FileAttributes attributes;
+            try
+            {
+                attributes = File.GetAttributes(entry.FullName);
+            }
+            catch (FileNotFoundException) when (suffix.Length > 0)
+            {
+                continue;
+            }
+            if ((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 ||
+                !HasTrustedWriteAccess(entry.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access), trusted))
+            {
+                return 1;
+            }
+        }
+        return 0;
+    }
+
+    private static bool HasTrustedWriteAccess(FileSystemSecurity security, HashSet<SecurityIdentifier> trusted)
+    {
+        var descriptor = new RawSecurityDescriptor(security.GetSecurityDescriptorBinaryForm(), 0);
+        if (descriptor.Owner is null || !trusted.Contains(descriptor.Owner) ||
+            descriptor.DiscretionaryAcl is not { } acl)
+        {
+            return false;
+        }
+        const int writeMask = (int)(FileSystemRights.Write | FileSystemRights.Delete |
+            FileSystemRights.DeleteSubdirectoriesAndFiles | FileSystemRights.ChangePermissions |
+            FileSystemRights.TakeOwnership) | 0x50000000; // GENERIC_WRITE | GENERIC_ALL
+        foreach (var ace in acl)
+        {
+            if (ace is not QualifiedAce rule) return false;
+            if (rule.AceQualifier == AceQualifier.AccessAllowed && (rule.AccessMask & writeMask) != 0 &&
+                !trusted.Contains(rule.SecurityIdentifier))
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static int Get()

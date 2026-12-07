@@ -1,4 +1,4 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { isAbsolute, join } from 'node:path';
 
 import { z } from 'zod';
@@ -25,6 +25,23 @@ const optionsSchema = z
 export interface WindowsDpapiOptions {
   executablePath?: string;
   timeoutMs?: number;
+}
+
+export function validateWindowsSessionDatabase(
+  path: string,
+  helperPath = DEFAULT_HELPER_PATH,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      helperPath,
+      ['validate-session-db', path],
+      { env: safeWindowsEnvironment(), windowsHide: true, timeout: 5_000, maxBuffer: 1_024 },
+      (error) => {
+        if (error) reject(new Error('Devin session database path or permissions are not trusted'));
+        else resolve();
+      },
+    );
+  });
 }
 
 interface CommandResult {

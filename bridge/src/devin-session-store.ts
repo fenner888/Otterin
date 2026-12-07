@@ -17,6 +17,7 @@ import type {
 } from './acp';
 import { sessionIdSchema } from './schemas';
 import { utf8Tail } from './text';
+import { validateWindowsSessionDatabase } from './windows-dpapi';
 
 // Schemas 17–19 add auxiliary data without changing the reviewed main-chain reads.
 // Deliberately do not traverse those tables or accept arbitrary future versions.
@@ -153,6 +154,7 @@ export interface DevinSessionStoreOptions {
   lockDirectory?: string;
   isProcessAlive?: (pid: number) => boolean;
   openDatabase?: (path: string) => DatabaseSync;
+  validateWindowsDatabase?: (path: string) => Promise<void>;
 }
 
 interface TableColumnRow {
@@ -329,6 +331,7 @@ export class DevinSessionStore {
   private readonly lockDirectory: string;
   private readonly isProcessAlive: (pid: number) => boolean;
   private readonly dbOpener: (path: string) => DatabaseSync;
+  private readonly validateWindowsDatabase: (path: string) => Promise<void>;
   private supported = false;
 
   constructor(options: DevinSessionStoreOptions) {
@@ -338,6 +341,7 @@ export class DevinSessionStore {
       options.lockDirectory ?? join(dirname(this.databasePath), 'session_locks');
     this.isProcessAlive = options.isProcessAlive ?? defaultIsProcessAlive;
     this.dbOpener = options.openDatabase ?? defaultOpenDatabase;
+    this.validateWindowsDatabase = options.validateWindowsDatabase ?? validateWindowsSessionDatabase;
   }
 
   isSessionLoadSupported(): boolean {
@@ -345,6 +349,7 @@ export class DevinSessionStore {
   }
 
   async start(): Promise<void> {
+    this.supported = false;
     await this.validateDatabaseFile();
     const database = this.openDatabase();
     try {
@@ -913,6 +918,9 @@ export class DevinSessionStore {
   }
 
   private async validateDatabaseFile(): Promise<void> {
+    if (process.platform === 'win32') {
+      await this.validateWindowsDatabase(this.databasePath);
+    }
     const file = await lstat(this.databasePath);
     if (!file.isFile() || file.isSymbolicLink()) {
       throw new Error('Devin session database path is not trusted');
@@ -920,9 +928,26 @@ export class DevinSessionStore {
     if (this.expectedOwnerUid !== undefined && file.uid !== this.expectedOwnerUid) {
       throw new Error('Devin session database owner is not trusted');
     }
+    if (file.size < 1 || file.size > MAXIMUM_DATABASE_BYTES) {
+      throw new Error('Devin session database size is not trusted');
+    }
+    if (process.platform === 'win32') {
+      for (const suffix of ['', '-wal', '-shm', '-journal']) {
+        const entry = suffix
+          ? await lstat(this.databasePath + suffix).catch((error: unknown) => {
+              if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+              throw error;
+            })
+          : file;
+        if (entry && (!entry.isFile() || entry.isSymbolicLink() || entry.nlink !== 1)) {
+          throw new Error('Devin session database path is not trusted');
+        }
+      }
+      return;
+    }
     // Node exposes POSIX permissions as a bit mask; reject group/other write access.
     // eslint-disable-next-line no-bitwise
-    if ((file.mode & 0o022) !== 0 || file.size < 1 || file.size > MAXIMUM_DATABASE_BYTES) {
+    if ((file.mode & 0o022) !== 0) {
       throw new Error('Devin session database permissions or size are not trusted');
     }
   }

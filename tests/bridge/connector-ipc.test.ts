@@ -13,6 +13,7 @@ import {
   createConnectorPlatformAdapter,
   discoverDevinCliFromPath,
   discoverMacOSDevinSessionDb,
+  discoverWindowsDevinSessionDb,
   executableCandidates,
   macOSDevinCliCandidates,
   selectPreferredConnectorAddress,
@@ -44,6 +45,33 @@ function controllerPlatform(): ConnectorPlatformAdapter {
 }
 
 describe('Otterin Connector platform and IPC boundary', () => {
+  it('checks only the roaming Windows session database path', async () => {
+    const file = { isFile: () => true, isSymbolicLink: () => false };
+    const inspect = jest.fn<Promise<typeof file>, [string]>();
+    inspect.mockResolvedValue(file);
+    const appData = 'C:\\Users\\tester\\AppData\\Roaming';
+    const db = appData + '\\devin\\cli\\sessions.db';
+    await expect(
+      discoverWindowsDevinSessionDb(
+        { NODE_ENV: 'test', APPDATA: appData, LOCALAPPDATA: 'C:\\Users\\tester\\AppData\\Local' },
+        inspect,
+      ),
+    ).resolves.toBe(db);
+    expect(inspect).toHaveBeenCalledTimes(1);
+    expect(inspect).toHaveBeenCalledWith(db);
+    inspect.mockRejectedValueOnce(new Error('not readable'));
+    await expect(
+      discoverWindowsDevinSessionDb({ NODE_ENV: 'test', APPDATA: appData }, inspect),
+    ).resolves.toBeNull();
+    inspect.mockClear();
+    for (const APPDATA of [undefined, 'relative', 'C:relative', '\\\\server\\share']) {
+      await expect(
+        discoverWindowsDevinSessionDb({ NODE_ENV: 'test', APPDATA }, inspect),
+      ).resolves.toBeNull();
+    }
+    expect(inspect).not.toHaveBeenCalled();
+  });
+
   it('requires an active Tailscale address without a LAN fallback', () => {
     expect(
       selectPreferredConnectorAddress([

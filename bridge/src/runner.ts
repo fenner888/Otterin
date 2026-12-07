@@ -251,6 +251,8 @@ export class RecoverableSessionDiscoveryAdapter implements SessionDiscoveryAdapt
   private readonly listedSessionIds = new Set<string>();
   private readonly acpLoadedSessionIds = new Set<string>();
 
+  constructor(private readonly allowHistoryContinuation = true) {}
+
   replace(adapter: SessionDiscoveryAdapter | null): void {
     this.current = adapter ?? unavailableSessions;
     this.listedSessionIds.clear();
@@ -559,6 +561,7 @@ export class RecoverableSessionDiscoveryAdapter implements SessionDiscoveryAdapt
         const createContinuation = this.current.createContinuation;
         if (
           !isAcpSessionInUseError(error) ||
+          !this.allowHistoryContinuation ||
           !createContinuation ||
           !this.history?.isSessionLoadSupported()
         ) {
@@ -633,7 +636,16 @@ export function createProductionRunnerDependencies(
     qrRenderer,
     createListener: (options) => new HttpsBridgeListener(options),
     createAcpClient: (executablePath) => new AcpSessionClient({ executablePath }),
-    createSessionStore: (databasePath) => new DevinSessionStore({ databasePath }),
+    createSessionStore: (databasePath) => {
+      const store = new DevinSessionStore({ databasePath });
+      if (platform !== 'windows') return store;
+      return {
+        start: () => store.start(),
+        stop: () => store.stop(),
+        isSessionLoadSupported: () => store.isSessionLoadSupported(),
+        loadSession: (sessionId) => store.loadSession(sessionId),
+      };
+    },
   };
 }
 
@@ -641,7 +653,7 @@ export class DesktopBridgeRunner {
   private listener: BridgeListenerLifecycle | null = null;
   private acp: AcpSessionLifecycle | null = null;
   private history: SessionHistoryLifecycle | null = null;
-  private readonly sessions = new RecoverableSessionDiscoveryAdapter();
+  private readonly sessions: RecoverableSessionDiscoveryAdapter;
   private acpRecovery: Promise<boolean> | null = null;
   private devinCliPath: string | null = null;
   private pairing: PairingManager | null = null;
@@ -659,7 +671,9 @@ export class DesktopBridgeRunner {
   constructor(
     private readonly optionsInput: DesktopBridgeRunnerOptions,
     private readonly dependencies: DesktopBridgeRunnerDependencies,
-  ) {}
+  ) {
+    this.sessions = new RecoverableSessionDiscoveryAdapter(dependencies.platform !== 'windows');
+  }
 
   async start(): Promise<StartedDesktopBridge> {
     if (this.started || this.stopped) throw new Error('Desktop Bridge runner cannot restart');
