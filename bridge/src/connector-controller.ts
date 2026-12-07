@@ -2,6 +2,7 @@ import { networkInterfaces } from 'node:os';
 import type { Readable, Writable } from 'node:stream';
 
 import { pairingOfferSchema } from './pairing';
+import { MailboxAccessSameCreatorError, MailboxAccessUnavailableError } from './bot-mailbox';
 import { mailboxPublicStateSchema } from './bot-mailbox-schema';
 import {
   CONNECTOR_IPC_VERSION,
@@ -291,10 +292,17 @@ export class ConnectorController {
             this.write({
               version: CONNECTOR_IPC_VERSION,
               type: 'mailbox',
-              mailbox: mailboxPublicStateSchema.parse(await mailbox.publicView()),
+              mailbox: mailboxPublicStateSchema.parse(await mailbox.publicView({
+                includeAccessRequestDetails: command.type === 'mailbox_list' ? command.accessRequestDetails : undefined,
+              })),
             });
-          } catch {
-            this.write({ version: CONNECTOR_IPC_VERSION, type: 'error', code: 'mailbox_failed' });
+          } catch (error) {
+            const code = error instanceof MailboxAccessUnavailableError ? 'mailbox_access_unavailable'
+              : error instanceof MailboxAccessSameCreatorError ? 'mailbox_access_same_creator' : 'mailbox_failed';
+            this.write({
+              version: CONNECTOR_IPC_VERSION, type: 'error',
+              code,
+            });
           }
           return;
         }

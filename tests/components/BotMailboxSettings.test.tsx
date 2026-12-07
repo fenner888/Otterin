@@ -6,7 +6,7 @@ import { requestBotMailbox } from '@auth/computerBridge';
 import { BotMailboxSettings } from '@components/BotMailboxSettings';
 import { confirmAction } from '@lib/confirm';
 
-jest.mock('@auth/computerBridge', () => ({ requestBotMailbox: jest.fn() }));
+jest.mock('@auth/computerBridge', () => ({ requestBotMailbox: jest.fn(), ComputerBridgeError: class extends Error {} }));
 jest.mock('@lib/confirm', () => ({ confirmAction: jest.fn() }));
 jest.mock('@components/PrivacyShield', () => ({ PrivacyShield: () => null }));
 jest.mock('react-native-safe-area-context', () => ({
@@ -27,6 +27,56 @@ it('measures the safe area inside the modal for a long paired computer name', ()
   const provider = within(modal.UNSAFE_getByType(SafeAreaProvider));
   const safeArea = within(provider.UNSAFE_getByType(SafeAreaView));
   expect(safeArea.getByRole('header', { name: `Bot mailbox · ${computerName}` })).toBeTruthy();
+});
+
+it('distinguishes same-name requests, warns about replacement, and removes each card at its expiry', async () => {
+  jest.useFakeTimers();
+  try {
+    const now = Date.now();
+    const command = jest.mocked(requestBotMailbox);
+    command.mockClear().mockResolvedValueOnce({
+      configured: true, phoneManagement: true, tag: 'otterin-test', grants: [], pending: [],
+      workspaces: [{ id: `workspace_${'a'.repeat(43)}`, name: 'Workspace' }],
+      accessRequests: [
+        {
+          id: '1'.repeat(64), name: 'Frankie', nameFromBot: true, expiresAt: now + 1_000,
+          sessionSuffix: 'first123', checkedInAt: now - 299_000, replacesGrant: true, creatorGroup: 0,
+        },
+        {
+          id: '2'.repeat(64), name: 'Frankie', nameFromBot: true, expiresAt: now + 2_000,
+          sessionSuffix: 'second12', checkedInAt: now - 298_000, creatorGroup: 0,
+        },
+        {
+          id: '3'.repeat(64), name: 'Other Bot', nameFromBot: true, expiresAt: now + 2_000, creatorGroup: 1,
+        },
+      ],
+    });
+    const screen = render(<BotMailboxSettings computers={[{
+      bridgeId: 'bridge-test', computerName: 'Test Mac', pairedAt: 0,
+      permissions: ['session:create'], transportKind: 'tailscale_vpn',
+    }]} />);
+    fireEvent.press(screen.getByText('Manage Bot mailbox · Test Mac'));
+    await act(async () => fireEvent.press(screen.getByText('Refresh grants and start requests')));
+    expect(screen.getByText(/^Session …first123 · /)).toBeTruthy();
+    expect(screen.getByText(/^Session …second12 · /)).toBeTruthy();
+    expect(screen.getByText("Allowing replaces this Bot's current grant")).toBeTruthy();
+    expect(screen.getByText('Two requests come from the same Bot; allow them one at a time')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Allow all' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Allow Other Bot' })).toBeEnabled();
+    act(() => { jest.advanceTimersByTime(1_000); });
+    expect(screen.queryByText(/^Session …first123 · /)).toBeNull();
+    expect(screen.getByText(/^Session …second12 · /)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Allow all' })).toBeEnabled();
+    command.mockRejectedValueOnce(new Error('Rejected'));
+    await act(async () => fireEvent.press(screen.getByRole('button', { name: 'Allow all' })));
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not update the Bot access request. Refresh and try again.');
+    act(() => { jest.advanceTimersByTime(1_000); });
+    expect(screen.queryByText('Frankie wants access')).toBeNull();
+    expect(command).toHaveBeenCalledTimes(2);
+  } finally {
+    jest.mocked(requestBotMailbox).mockReset();
+    jest.useRealTimers();
+  }
 });
 jest.mock('@theme/index', () => ({
   useTheme: () => ({ tokens: { textLow: { hex: 'low' } } }),

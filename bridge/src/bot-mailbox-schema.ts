@@ -15,12 +15,15 @@ const accessRequestSchema = z.object({
   name: z.string().min(1).max(160),
   nameFromBot: z.boolean(),
   expiresAt: time,
-  outcome: z.enum(['pending', 'granted', 'dismissed']),
+  outcome: z.enum(['pending', 'granted', 'dismissed', 'expired']),
 }).strict();
 const publicAccessRequestSchema = accessRequestSchema.pick({
   id: true, name: true, nameFromBot: true, expiresAt: true,
 }).extend({
+  sessionSuffix: id.max(8).optional(),
+  checkedInAt: time.optional(),
   replacesGrant: z.boolean().optional(),
+  creatorGroup: z.number().int().min(0).max(maximumBotAccessRequests - 1).optional(),
 });
 export const mailboxHelloSchema = z.object({
   action: z.literal('hello'),
@@ -29,7 +32,7 @@ export const mailboxHelloSchema = z.object({
 }).strict();
 export const mailboxAccessReplySchema = z.union([
   z.object({ result: z.enum(['pending', 'granted']) }).strict(),
-  z.object({ result: z.literal('refused'), reason: z.literal('dismissed') }).strict(),
+  z.object({ result: z.literal('refused'), reason: z.enum(['dismissed', 'expired']) }).strict(),
 ]);
 const durationDays = z.number().int().min(1).max(30);
 const accessScope = z.object({
@@ -111,6 +114,10 @@ export const mailboxPhoneCommandSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('revoke'), userId: id }).strict(),
   z.object({ action: z.literal('decide'), requestId, approve: z.boolean() }).strict(),
   ...mailboxAccessCommandSchema.options,
+]);
+export const mailboxPhoneRequestSchema = z.union([
+  mailboxPhoneCommandSchema,
+  z.object({ command: mailboxPhoneCommandSchema, accessRequestDetails: z.literal(true) }).strict(),
 ]);
 
 export const mailboxPublicStateSchema = z

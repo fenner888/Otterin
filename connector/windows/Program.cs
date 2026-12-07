@@ -290,6 +290,7 @@ internal static class QrCodeRenderer
 
 internal sealed class ConnectorForm : Form
 {
+    private const string SameBotRequests = "Two requests come from the same Bot; allow them one at a time";
     private const int MaximumIpcLineCharacters = 16_384;
     private const string StartupTaskId = "DevinXConnectorStartup";
     private const string StartupValueName = "DevinX Connector";
@@ -410,7 +411,10 @@ internal sealed class ConnectorForm : Form
         content.Controls.Add(devicesTitle);
         content.Controls.Add(devicesList);
         content.Controls.Add(new Label { Text = "Bot mailbox", AutoSize = true, Margin = new Padding(0, 18, 0, 4) });
-        content.Controls.Add(MailboxButton("Refresh mailbox and workspaces", "mailbox_list"));
+        var refreshMailbox = new Button { Text = "Refresh mailbox and workspaces", AutoSize = true };
+        refreshMailbox.Click += async (_, _) =>
+            await SendCommandAsync(new { version = 1, type = "mailbox_list", accessRequestDetails = true });
+        content.Controls.Add(refreshMailbox);
         content.Controls.Add(mailboxNotice);
         content.Controls.Add(mailboxPanel);
         content.Controls.Add(launchAtLogin);
@@ -551,7 +555,13 @@ internal sealed class ConnectorForm : Form
                     mailboxNotice.Text = "Check the mailbox token, organization, and Devin permissions.";
                 break;
             case "error" when connectorEvent.Code == "mailbox_failed":
-                ShowMailboxError("Could not update the Bot mailbox. Check the fields or refresh and try again.");
+                ShowMailboxError("Could not update the Bot mailbox. Check the fields and try again.");
+                break;
+            case "error" when connectorEvent.Code == "mailbox_access_unavailable":
+                ShowMailboxError("This access request expired or was already decided.");
+                break;
+            case "error" when connectorEvent.Code == "mailbox_access_same_creator":
+                ShowMailboxError(SameBotRequests);
                 break;
             case "error":
                 if (connectorEvent.Code == "pairing_expired")
@@ -563,13 +573,6 @@ internal sealed class ConnectorForm : Form
                 SetStatus("Needs attention", ErrorCopy(connectorEvent.Code));
                 break;
         }
-    }
-
-    private Button MailboxButton(string label, string type)
-    {
-        var button = new Button { Text = label, AutoSize = true };
-        button.Click += async (_, _) => await SendCommandAsync(new { version = 1, type });
-        return button;
     }
 
     private void ShowMailboxError(string message)
@@ -669,34 +672,32 @@ internal sealed class ConnectorForm : Form
         panel.Controls.Add(new Label { Text = "Expires in days", AutoSize = true });
         panel.Controls.Add(days);
 
-        bool CanAllowAll() => CanAllow() && !mailbox.HasSameCreatorAccessRequests &&
-            !mailbox.AccessRequests.Any(request => request.Expired);
-        Button? allowAll = null;
-        if (mailbox.AccessRequests.Count > 1)
+        MailboxAccessRequest[] ActiveRequests() => mailbox.AccessRequests.Where(request => !request.Expired).ToArray();
+        bool HasSameCreator(MailboxAccessRequest[] active) =>
+            active.All(request => request.CreatorGroup.HasValue)
+                ? active.Select(request => request.CreatorGroup).Distinct().Count() != active.Length
+                : mailbox.HasSameCreatorAccessRequests;
+        var allowAll = new Button { Text = "Allow all", AutoSize = true };
+        var sameCreatorNote = new Label { Text = SameBotRequests, AutoSize = true, MaximumSize = new Size(420, 0) };
+        allowAll.Click += async (_, _) =>
         {
-            if (mailbox.HasSameCreatorAccessRequests)
-                panel.Controls.Add(new Label
-                {
-                    Text = "Two requests come from the same Bot; allow them one at a time.",
-                    AutoSize = true, MaximumSize = new Size(420, 0),
-                });
-            allowAll = new Button { Text = "Allow all", AutoSize = true };
-            allowAll.Click += async (_, _) =>
+            var active = ActiveRequests();
+            if (!CanAllow() || active.Length < 2 || HasSameCreator(active) ||
+                workspaces.SelectedItem is not MailboxWorkspace workspace) return;
+            var command = new
             {
-                if (!CanAllowAll() || workspaces.SelectedItem is not MailboxWorkspace workspace) return;
-                var command = new
-                {
-                    action = "allow_all_access", requestIds = mailbox.AccessRequests.Select(request => request.Id).ToArray(),
-                    scope = Scope(workspace),
-                };
-                await SendCommandAsync(new { version = 1, type = "mailbox_access", command });
+                action = "allow_all_access", requestIds = active.Select(request => request.Id).ToArray(),
+                scope = Scope(workspace),
             };
-            panel.Controls.Add(allowAll);
-        }
+            await SendCommandAsync(new { version = 1, type = "mailbox_access", command });
+        };
+        panel.Controls.Add(allowAll);
+        panel.Controls.Add(sameCreatorNote);
 
-        var actions = new List<(MailboxAccessRequest Request, Button Allow, Button Dismiss, Label Expired)>();
+        var actions = new List<(MailboxAccessRequest Request, FlowLayoutPanel Card, Button Allow, Button Dismiss)>();
         foreach (var request in mailbox.AccessRequests)
         {
+            var card = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true };
             var heading = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
             heading.Controls.Add(new Label
             {
@@ -709,15 +710,19 @@ internal sealed class ConnectorForm : Form
                 Text = $"{request.Name} wants access", AutoSize = true, UseMnemonic = false,
                 MaximumSize = new Size(420, 0), Margin = new Padding(3, 7, 3, 0),
             });
-            panel.Controls.Add(heading);
+            card.Controls.Add(heading);
             if (request.NameFromBot)
-                panel.Controls.Add(new Label { Text = "Name given by the Bot", AutoSize = true });
+                card.Controls.Add(new Label { Text = "Name given by the Bot", AutoSize = true });
+            if (request.SessionSuffix is { } suffix && request.CheckedInAt is long checkedInAt)
+            {
+                var time = DateTimeOffset.FromUnixTimeMilliseconds(checkedInAt).ToLocalTime().ToString("t", CultureInfo.CurrentCulture);
+                card.Controls.Add(new Label { Text = $"Session …{suffix} · {time}", AutoSize = true });
+            }
             if (request.ReplacesGrant)
-                panel.Controls.Add(new Label { Text = "Allowing replaces this Bot's current grant", AutoSize = true });
+                card.Controls.Add(new Label { Text = "Allowing replaces this Bot's current grant", AutoSize = true });
             var row = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
             var allow = new Button { Text = "Allow", AccessibleName = $"Allow {request.Name}", AutoSize = true };
             var dismiss = new Button { Text = "Dismiss", AccessibleName = $"Dismiss {request.Name}", AutoSize = true };
-            var expired = new Label { Text = "Request expired", AutoSize = true, Margin = new Padding(3, 7, 3, 0) };
             allow.Click += async (_, _) =>
             {
                 if (!CanAllow() || request.Expired || workspaces.SelectedItem is not MailboxWorkspace workspace) return;
@@ -732,22 +737,26 @@ internal sealed class ConnectorForm : Form
             };
             row.Controls.Add(allow);
             row.Controls.Add(dismiss);
-            row.Controls.Add(expired);
-            panel.Controls.Add(row);
-            actions.Add((request, allow, dismiss, expired));
+            card.Controls.Add(row);
+            panel.Controls.Add(card);
+            actions.Add((request, card, allow, dismiss));
         }
 
         void UpdateAccessActions()
         {
             var canAllow = CanAllow();
-            if (allowAll is not null)
-                allowAll.Enabled = CanAllowAll();
+            var active = ActiveRequests();
+            var sameCreator = HasSameCreator(active);
+            panel.Visible = active.Length > 0;
+            allowAll.Visible = active.Length > 1;
+            allowAll.Enabled = canAllow && active.Length > 1 && !sameCreator;
+            sameCreatorNote.Visible = active.Length > 1 && sameCreator;
             foreach (var action in actions)
             {
                 var expired = action.Request.Expired;
                 action.Allow.Enabled = canAllow && !expired;
                 action.Dismiss.Enabled = !expired;
-                action.Expired.Visible = expired;
+                action.Card.Visible = !expired;
             }
         }
         workspaces.SelectedIndexChanged += (_, _) =>
@@ -1362,6 +1371,9 @@ internal sealed class MailboxAccessRequest
     [JsonPropertyName("id")] public required string Id { get; init; }
     [JsonPropertyName("name")] public required string Name { get; init; }
     [JsonPropertyName("nameFromBot")] public bool NameFromBot { get; init; }
+    [JsonPropertyName("sessionSuffix")] public string? SessionSuffix { get; init; }
+    [JsonPropertyName("checkedInAt")] public long? CheckedInAt { get; init; }
+    [JsonPropertyName("creatorGroup")] public int? CreatorGroup { get; init; }
     [JsonPropertyName("replacesGrant")] public bool ReplacesGrant { get; init; }
     [JsonPropertyName("expiresAt")] public long ExpiresAt { get; init; }
     public bool Expired => ExpiresAt <= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();

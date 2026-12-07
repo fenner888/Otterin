@@ -44,6 +44,7 @@ import {
   promptComputerSession,
   respondToComputerSessionPermission,
   removeComputerFromThisIPhone,
+  requestBotMailbox,
 } from '../../src/auth/computerBridge';
 
 const NOW = 1_800_000_000_000;
@@ -100,6 +101,23 @@ describe('authenticated mobile Computer Bridge client', () => {
 
   afterEach(() => {
     jest.restoreAllMocks();
+  });
+
+  it('retries mailbox requests in the legacy format only after a pre-dispatch invalid request', async () => {
+    const view = { configured: true, phoneManagement: true, tag: 'mailbox', grants: [], workspaces: [], pending: [] };
+    const command = { action: 'dismiss_access', requestId: 'a'.repeat(64) } as const;
+    mockPostPinnedBridgeJson.mockResolvedValueOnce({ status: 400, body: { error: 'invalid_request' } })
+      .mockResolvedValueOnce({ status: 200, body: view });
+    await expect(requestBotMailbox(BRIDGE_ID, command)).resolves.toEqual(view);
+    expect(mockPostPinnedBridgeJson.mock.calls.map(([, , envelope]) => envelope.body)).toEqual([
+      { command, accessRequestDetails: true },
+      command,
+    ]);
+
+    mockPostPinnedBridgeJson.mockClear();
+    mockPostPinnedBridgeJson.mockResolvedValueOnce({ status: 409, body: { error: 'mailbox_access_unavailable' } });
+    await expect(requestBotMailbox(BRIDGE_ID, command)).rejects.toMatchObject({ code: 'mailbox_access_unavailable' });
+    expect(mockPostPinnedBridgeJson).toHaveBeenCalledTimes(1);
   });
 
   it('signs a short-lived health envelope and sends it only through the Tailscale route', async () => {

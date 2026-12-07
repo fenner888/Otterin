@@ -11,6 +11,7 @@ import {
   type AcpSessionPage,
   type AcpSessionTurn,
 } from '../../bridge/src/acp';
+import { MailboxAccessSameCreatorError, MailboxAccessUnavailableError, type BotMailbox } from '../../bridge/src/bot-mailbox';
 import type { DevinCreateOptions } from '../../bridge/src/devin-session-store';
 import { FixedWindowRateLimiter } from '../../bridge/src/rate-limit';
 import { InMemoryReplayGuard } from '../../bridge/src/replay';
@@ -304,6 +305,30 @@ describe('authenticated Desktop Bridge service', () => {
     const signed = envelope('bot.mailbox', list);
     expect((await bridge.handle({ ...signed, body: { action: 'revoke', userId: 'other' } }, context())).status).toBe(404);
     expect((await bridge.handle(signed, context())).status).toBe(404);
+  });
+
+  it.each([
+    [new MailboxAccessUnavailableError(), 'mailbox_access_unavailable'],
+    [new MailboxAccessSameCreatorError(), 'mailbox_access_same_creator'],
+  ])('reports access decision failure %p as a mailbox conflict to the signed phone', async (error, code) => {
+    const phoneCommand = jest.fn().mockRejectedValue(error);
+    const bridge = service({ mailbox: { phoneCommand } as unknown as BotMailbox });
+    const decision = { action: 'dismiss_access', requestId: 'a'.repeat(64) };
+    expect(await bridge.handle(envelope(
+      'bot.mailbox', decision, ['bridge:health', 'session:create'],
+    ), context())).toEqual({ status: 409, body: { error: code } });
+    expect(phoneCommand).toHaveBeenCalledWith(decision, DEVICE_ID);
+  });
+
+  it('accepts a signed phone request for access details without changing legacy mailbox requests', async () => {
+    const view = { configured: true, phoneManagement: true, tag: 'mailbox', grants: [], workspaces: [], pending: [] };
+    const phoneCommand = jest.fn().mockResolvedValue(view);
+    const bridge = service({ mailbox: { phoneCommand } as unknown as BotMailbox });
+    const command = { action: 'list' };
+    expect(await bridge.handle(envelope(
+      'bot.mailbox', { command, accessRequestDetails: true }, ['bridge:health', 'session:create'],
+    ), context())).toEqual({ status: 200, body: view });
+    expect(phoneCommand).toHaveBeenCalledWith(command, DEVICE_ID, true);
   });
 
   it('returns authenticated health with only enabled capabilities', async () => {

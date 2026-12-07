@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { mailboxPhoneCommandSchema } from './bot-mailbox-schema';
+import { mailboxPhoneRequestSchema } from './bot-mailbox-schema';
 
 export const BRIDGE_PROTOCOL_VERSION = 2 as const;
 
@@ -256,7 +256,7 @@ export const bodySchemas = {
   'bridge.platform': bridgePlatformBodySchema,
   'bridge.version': bridgeVersionBodySchema,
   'device.revoke': deviceRevokeBodySchema,
-  'bot.mailbox': mailboxPhoneCommandSchema,
+  'bot.mailbox': mailboxPhoneRequestSchema,
   'session.list': sessionListBodySchema,
   'session.load': sessionLoadBodySchema,
   'session.activity': sessionActivityBodySchema,
@@ -317,7 +317,7 @@ export type BridgeBodyByMethod = {
   'bridge.platform': BridgePlatformBody;
   'bridge.version': BridgeVersionBody;
   'device.revoke': DeviceRevokeBody;
-  'bot.mailbox': z.infer<typeof mailboxPhoneCommandSchema>;
+  'bot.mailbox': z.infer<typeof mailboxPhoneRequestSchema>;
   'session.list': SessionListBody;
   'session.load': SessionLoadBody;
   'session.activity': SessionActivityBody;
