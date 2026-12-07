@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import CoreImage
 import CoreImage.CIFilterBuiltins
+import Darwin
 import ServiceManagement
 import SwiftUI
 
@@ -209,18 +210,22 @@ private final class ConnectorModel: ObservableObject {
         if (cleanedLocal || cleanedPersonal), updateInstallFailure == nil {
             updateInstallFailure = "A previous update was interrupted. Check for updates to try again."
         }
-        do { try ConnectorLoginItemTransfer.finishInPersonalCopy() }
-        catch {
-            _ = ConnectorUpdateFailure(.loginItem, error)
-            updateInstallFailure = ConnectorUpdateStage.loginItem.failureMessage()
-        }
-        refreshLaunchAtLogin()
+        refreshPersonalLoginItem()
         start()
         checkForUpdate()
     }
 
     var currentVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown"
+    }
+
+    func refreshPersonalLoginItem() {
+        do { try ConnectorLoginItemTransfer.finishInPersonalCopy() }
+        catch {
+            _ = ConnectorUpdateFailure(.loginItem, error)
+            updateInstallFailure = ConnectorUpdateStage.loginItem.failureMessage()
+        }
+        refreshLaunchAtLogin()
     }
 
     func checkForUpdate() {
@@ -1426,18 +1431,150 @@ private struct ConnectorView: View {
 
 @MainActor
 private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    private let model = ConnectorModel()
+    private var model: ConnectorModel?
+    private var launchLock: Int32 = -1
     private var window: NSWindow?
     private var statusItem: NSStatusItem?
     private var statusMenuItem: NSMenuItem?
     private var statusSubscription: AnyCancellable?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        installStatusItem()
-        showWindow()
+        Task { await startConnector() }
+    }
+
+    private var runningCopies: [NSRunningApplication] {
+        guard let identifier = Bundle.main.bundleIdentifier else { return [] }
+        return NSRunningApplication.runningApplications(withBundleIdentifier: identifier).filter {
+            $0.processIdentifier != getpid() && !$0.isTerminated
+                && ConnectorUpdater.isCurrentUserProcess($0.processIdentifier)
+        }
+    }
+
+    private func startConnector() async {
+        let source = Bundle.main.bundleURL.standardizedFileURL
+        let personal = ConnectorUpdater.personalApp
+        let shared = URL(fileURLWithPath: "/Applications/Otterin Connector.app", isDirectory: true)
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        let fromVolume = ConnectorUpdater.isVolumeLaunch(source)
+        let fromPersonal = source.path == personal.path
+        if fromVolume || source.deletingLastPathComponent().path == "/Applications" {
+            let personalVersion = ConnectorUpdater.verifiedLaunchVersion(personal, against: source)
+            let sharedVersion = fromVolume ? ConnectorUpdater.verifiedLaunchVersion(shared, against: source) : nil
+            let target: URL?
+            if ConnectorUpdater.shouldOpenPersonalCopy(personalVersion, insteadOf: fromVolume ? sharedVersion : version) {
+                target = personal
+            } else {
+                target = sharedVersion == nil ? nil : shared
+            }
+            if let target {
+                var transfer = ConnectorLoginItemTransfer()
+                do {
+                    if !fromVolume && SMAppService.mainApp.status == .enabled {
+                        try transfer.removeSharedRegistration()
+                    }
+                    try await openCopy(at: target)
+                    NSApplication.shared.terminate(nil)
+                } catch {
+                    transfer.restoreSharedRegistration()
+                    endLaunch("Could not open the installed copy. Open Otterin Connector from its Applications folder and try again.")
+                }
+                return
+            }
+        }
+        if fromVolume {
+            endLaunch("Drag Otterin Connector to Applications, then open that copy.")
+            return
+        }
+
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        launchLock = open(home.appendingPathComponent(".otterin-connector.lock").path,
+            O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0o600)
+        var info = stat()
+        guard launchLock >= 0, fstat(launchLock, &info) == 0, info.st_uid == getuid(),
+            (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG), info.st_nlink == 1,
+            (info.st_mode & 0o077) == 0
+        else {
+            endLaunch("Could not check whether Otterin Connector is already running.")
+            return
+        }
+
+        var retiring = Set<pid_t>()
+        var requested = Set<pid_t>()
+        for _ in 0..<100 {
+            let locked = flock(launchLock, LOCK_EX | LOCK_NB) == 0
+            let peers = runningCopies
+            var waitingForPeer = peers.contains { requested.contains($0.processIdentifier) }
+            for peer in peers where !requested.contains(peer.processIdentifier) {
+                let pid = peer.processIdentifier
+                let peerURL = peer.bundleURL?.standardizedFileURL
+                let replace: Bool
+                if let peerURL, peerURL.path != source.path,
+                    let peerVersion = ConnectorUpdater.verifiedLaunchVersion(peerURL, against: source) {
+                    replace = ConnectorUpdater.isVolumeLaunch(peerURL)
+                        || ConnectorUpdater.prefersLaunch(
+                            version, personal: fromPersonal, over: peerVersion, currentPersonal: peerURL.path == personal.path
+                        )
+                } else {
+                    replace = false
+                }
+                if replace {
+                    waitingForPeer = true
+                    let capacity = proc_listchildpids(pid, nil, 0)
+                    if capacity > 0 {
+                        var children = [pid_t](repeating: 0, count: Int(capacity))
+                        let count = children.withUnsafeMutableBytes {
+                            proc_listchildpids(pid, $0.baseAddress, Int32($0.count))
+                        }
+                        retiring.formUnion(children.prefix(Int(max(0, count))).filter { $0 > 0 })
+                    }
+                    if peer.terminate() { requested.insert(pid) }
+                    continue
+                }
+                if !locked || peer.isFinishedLaunching || pid < getpid() {
+                    if let peerURL {
+                        do { try await openCopy(at: peerURL) }
+                        catch { _ = peer.activate(options: []) }
+                    } else {
+                        _ = peer.activate(options: [])
+                    }
+                    NSApplication.shared.terminate(nil)
+                    return
+                }
+            }
+            if locked && !waitingForPeer
+                && retiring.allSatisfy({ kill($0, 0) == -1 && errno == ESRCH }) {
+                let model = ConnectorModel()
+                self.model = model
+                installStatusItem(model)
+                showWindow()
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        endLaunch("Another copy of Otterin Connector is still closing. Quit it from its menu-bar icon and try again.")
+    }
+
+    private func openCopy(at target: URL) async throws {
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = !runningCopies.contains { $0.bundleURL?.standardizedFileURL.path == target.path }
+        let app = try await NSWorkspace.shared.openApplication(at: target, configuration: configuration)
+        guard app.bundleURL?.standardizedFileURL.path == target.path else {
+            throw ConnectorUpdateError.invalidInstallation
+        }
+    }
+
+    private func endLaunch(_ message: String) {
+        NSApplication.shared.setActivationPolicy(.regular)
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Otterin Connector"
+        alert.informativeText = message
+        alert.runModal()
+        NSApplication.shared.terminate(nil)
     }
 
     func showWindow() {
+        guard let model else { return }
         NSApplication.shared.setActivationPolicy(.regular)
         guard window == nil else {
             window?.makeKeyAndOrderFront(nil)
@@ -1473,11 +1610,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         _ sender: NSApplication,
         hasVisibleWindows flag: Bool
     ) -> Bool {
+        model?.refreshPersonalLoginItem()
         showWindow()
         return true
     }
 
-    private func installStatusItem() {
+    private func installStatusItem(_ model: ConnectorModel) {
         let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem.button?.image = ConnectorBrand.menuBarIcon
         statusItem.button?.setAccessibilityLabel("Otterin Connector")
@@ -1514,7 +1652,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        model.stop()
+        model?.stop()
     }
 }
 
@@ -1532,11 +1670,10 @@ private enum DevinXConnectorApplication {
             return
         }
         let application = NSApplication.shared
-        application.setActivationPolicy(.regular)
+        application.setActivationPolicy(.accessory)
         let delegate = AppDelegate()
         application.delegate = delegate
         application.finishLaunching()
-        delegate.showWindow()
         application.run()
     }
 }

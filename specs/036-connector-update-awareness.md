@@ -54,6 +54,11 @@ until the desktop user chooses **Install update**.
   from a failed rollback. Failures offer **Open release page**.
 - The personal app keeps the same per-user data and pairing. If launch at login was enabled, move
   the current user's registration from the shared copy to the personal copy on relaunch.
+- Before starting the local bridge, route a shared-app launch to a verified personal copy at the
+  same or a newer version. A mounted-DMG launch opens a verified installed copy or asks the user
+  to install the app. Open targets by bundle path, not by bundle identifier. Only one coordinated
+  launch per user may start the bridge; a preferred launch asks older copies to quit and waits
+  before starting. Do not modify another user's registration or running copy.
 
 ## Windows Store updates
 

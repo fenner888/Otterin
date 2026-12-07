@@ -54,6 +54,12 @@ describe('macOS Connector lifecycle', () => {
     expect(updaterSource).toContain('UInt32(RENAME_SWAP)');
   });
 
+  it('routes launches and arbitrates same-user copies before constructing the bridge model', () => {
+    expect(connectorSource).toContain('ConnectorUpdater.isCurrentUserProcess($0.processIdentifier)');
+    expect(connectorSource).toMatch(/if let target \{[\s\S]*?try await openCopy\(at: target\)[\s\S]*?if fromVolume \{[\s\S]*?flock\(launchLock, LOCK_EX \| LOCK_NB\)[\s\S]*?peer\.terminate\(\)[\s\S]*?if locked && !waitingForPeer[\s\S]*?let model = ConnectorModel\(\)/);
+    expect(connectorSource).toContain('model?.refreshPersonalLoginItem()');
+  });
+
   it('blocks manual requests during a rate limit and rechecks after the retry deadline', () => {
     expect(connectorSource).toContain('guard !isCheckingUpdate, !isInstallingUpdate, updateRetryDate == nil');
     expect(connectorSource).toContain('.disabled(model.updateRetryDate != nil)');
@@ -103,6 +109,7 @@ describe('macOS Connector lifecycle', () => {
       expect(run.stdout).toContain('PASS release selection, redirect policy, version comparison and SHA-256');
       expect(run.stdout).toContain('PASS GitHub rate limits and delayed retry');
       expect(run.stdout).toContain('PASS install preflight, personal copy policy, interruption cleanup and login-item target');
+      expect(run.stdout).toContain('PASS same-user launch, volume routing and personal-copy priority');
     } finally {
       rmSync(work, { recursive: true, force: true });
     }

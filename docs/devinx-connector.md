@@ -54,7 +54,13 @@ On an updater-capable Mac installation, open **Settings** in Otterin Connector a
 the shared copy in **/Applications**, **Install for my account** installs the verified update in
 **~/Applications** and reopens Connector from there. It leaves the shared copy alone and keeps
 your pairing and settings. If a verified personal copy already exists, Connector updates it if
-older or opens it if it is already current or newer. Quit any other running copy before retrying.
+older or opens it if it is already current or newer. On builds with launch coordination, a
+shared copy opened from Finder, an old Dock tile, Spotlight, or Login Items opens a verified
+personal copy instead if it is at least as new. A copy opened from the mounted disk image
+opens a verified installed copy, or asks you to drag Connector to Applications if none exists.
+Only one coordinated copy runs the bridge for your account; it does not stop other users' copies.
+Older builds do not redirect on launch. If a shortcut still opens a legacy shared copy, quit it
+and replace the shortcut with the personal copy. Quit any other running copy before retrying an update.
 If **Open Otterin Connector when I log in** was enabled, Connector moves that setting to the
 personal copy for your account. If macOS asks for approval, check Login Items in System Settings.
 If installation fails, **Open release page** lets you install the notarized DMG manually.

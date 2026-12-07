@@ -7,6 +7,7 @@ struct ConnectorUpdaterHarness {
         try await checkRateLimitRetry()
         checkInstallDiagnostics()
         try checkInstallLocations()
+        checkLaunchPolicy()
         let tag = "connector-v0.1.19"
         let name = "Otterin-Connector-0.1.19-macos-arm64.dmg"
         let url = URL(string: "https://github.com/fenner888/Otterin/releases/tag/\(tag)")!
@@ -131,6 +132,23 @@ struct ConnectorUpdaterHarness {
         precondition(!files.fileExists(atPath: transaction.directory.path))
         let symlinkDestination = try files.destinationOfSymbolicLink(atPath: other.path)
         precondition(symlinkDestination == transaction.directory.path)
+    }
+
+    static func checkLaunchPolicy() {
+        precondition(ConnectorUpdater.isCurrentUserProcess(getpid()))
+        precondition(!ConnectorUpdater.isCurrentUserProcess(Int32.max))
+        precondition(ConnectorUpdater.isVolumeLaunch(URL(fileURLWithPath: "/Volumes/Connector/Otterin Connector.app")))
+        precondition(ConnectorUpdater.isVolumeLaunch(URL(fileURLWithPath:
+            "/private/var/folders/test/AppTranslocation/\(UUID().uuidString)/d/Otterin Connector.app")))
+        precondition(!ConnectorUpdater.isVolumeLaunch(URL(fileURLWithPath: "/Applications/Otterin Connector.app")))
+        precondition(ConnectorUpdater.shouldOpenPersonalCopy("0.1.22", insteadOf: "0.1.21"))
+        precondition(ConnectorUpdater.shouldOpenPersonalCopy("0.1.22", insteadOf: "0.1.22"))
+        precondition(ConnectorUpdater.shouldOpenPersonalCopy("0.1.22", insteadOf: nil))
+        precondition(!ConnectorUpdater.shouldOpenPersonalCopy(nil, insteadOf: "0.1.21"))
+        precondition(!ConnectorUpdater.shouldOpenPersonalCopy("0.1.21", insteadOf: "0.1.22"))
+        precondition(!ConnectorUpdater.shouldOpenPersonalCopy("invalid", insteadOf: nil))
+        precondition(!ConnectorUpdater.prefersLaunch("0.1.22", personal: false, over: "0.1.22", currentPersonal: true))
+        print("PASS same-user launch, volume routing and personal-copy priority")
     }
 
     static func checkInstallDiagnostics() {

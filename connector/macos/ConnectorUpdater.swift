@@ -379,6 +379,43 @@ enum ConnectorUpdater {
         Bundle(url: app)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
     }
 
+    static func isCurrentUserProcess(_ pid: pid_t) -> Bool {
+        var query: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        let count = UInt32(query.count)
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.size
+        return sysctl(&query, count, &info, &size, nil, 0) == 0
+            && size != 0 && info.kp_eproc.e_ucred.cr_uid == geteuid()
+    }
+
+    static func prefersLaunch(_ candidate: String, personal: Bool, over current: String, currentPersonal: Bool) -> Bool {
+        guard versionParts(candidate) != nil, versionParts(current) != nil else { return false }
+        return isNewer(candidate, than: current) || (candidate == current && personal && !currentPersonal)
+    }
+
+    static func isVolumeLaunch(_ url: URL) -> Bool {
+        let app = url.standardizedFileURL
+        if app.path.hasPrefix("/Volumes/") { return true }
+        let volume = app.deletingLastPathComponent()
+        let container = volume.deletingLastPathComponent()
+        return volume.lastPathComponent == "d" && UUID(uuidString: container.lastPathComponent) != nil
+            && container.deletingLastPathComponent().lastPathComponent == "AppTranslocation"
+    }
+
+    static func shouldOpenPersonalCopy(_ personalVersion: String?, insteadOf installedVersion: String?) -> Bool {
+        guard let personalVersion, versionParts(personalVersion) != nil else { return false }
+        guard let installedVersion else { return true }
+        return prefersLaunch(personalVersion, personal: true, over: installedVersion, currentPersonal: false)
+    }
+
+    static func verifiedLaunchVersion(_ candidate: URL, against source: URL) -> String? {
+        guard isAppDirectory(candidate),
+            let version = applicationVersion(candidate), versionParts(version) != nil,
+            (try? verifyIdentity(candidate, against: source)) != nil
+        else { return nil }
+        return version
+    }
+
     private static func signatureRequirement(for installed: URL) throws -> String {
         var code: SecStaticCode?
         var information: CFDictionary?
@@ -605,7 +642,7 @@ enum ConnectorUpdater {
             }
             if let identifier = Bundle.main.bundleIdentifier,
                 NSRunningApplication.runningApplications(withBundleIdentifier: identifier).contains(where: {
-                    $0.processIdentifier != getpid() && !$0.isTerminated
+                    $0.processIdentifier != getpid() && !$0.isTerminated && isCurrentUserProcess($0.processIdentifier)
                 }) {
                 throw ConnectorUpdateFailure(.otherCopyRunning, ConnectorUpdateError.invalidInstallation)
             }
