@@ -382,6 +382,40 @@ describe('shared Bot mailbox', () => {
     expect(f.fetchCloud.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1);
   });
 
+  it('posts a claimed refusal while a concurrent grant edit is saving', async () => {
+    const f = await fixture();
+    await f.enable();
+    await f.mailbox.grant({ ...f.grant, start: false });
+    f.setTime(NOW + 20_000);
+    f.setMessages(f.message('start', { prompt: 'Do not run' }));
+
+    let releaseClaim!: () => void;
+    const claimWriting = new Promise<void>((started) => {
+      f.onWrite(() => new Promise<void>((resolve) => {
+        releaseClaim = resolve;
+        started();
+      }));
+    });
+    const poll = f.mailbox.poll();
+    await claimWriting;
+
+    let releaseEdit!: () => void;
+    const editCanFinish = new Promise<void>((resolve) => { releaseEdit = resolve; });
+    f.onWrite(() => editCanFinish);
+    const edit = f.mailbox.revoke(USER);
+    releaseClaim();
+    try {
+      await poll;
+      expect(f.replies).toEqual([refusal('out_of_scope')]);
+    } finally {
+      releaseEdit();
+      await edit;
+    }
+
+    await f.mailbox.poll();
+    expect(f.replies).toEqual([refusal('out_of_scope')]);
+  });
+
   it('requires the paired phone to approve a start and dispatches once with auto-approval off', async () => {
     const f = await fixture();
     await f.enable();

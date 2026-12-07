@@ -643,7 +643,7 @@ export class BotMailbox {
   private async refuse(sessionId: string, revision: number, reason: RefusalReason) {
     this.audit(`refused_${reason}`);
     const refusal = mailboxRefusalSchema.parse({ result: 'refused', reason });
-    await this.reply(sessionId, revision, marker + JSON.stringify(refusal));
+    await this.reply(sessionId, revision, marker + JSON.stringify(refusal), { committedRefusal: true });
   }
 
   private async workspaceOptions() {
@@ -663,9 +663,20 @@ export class BotMailbox {
     return `/${normalizeCloudSessionId(id)}/messages`;
   }
 
-  private async reply(sessionId: string, revision: number, message: string): Promise<boolean> {
+  private async reply(
+    sessionId: string,
+    revision: number,
+    message: string,
+    { committedRefusal = false } = {},
+  ): Promise<boolean> {
     const { credentials } = this.registry.mailboxState();
-    if (!credentials || this.changes || revision !== this.configurationRevision) return false;
+    if (
+      !credentials ||
+      this.lifetime.signal.aborted ||
+      revision !== this.configurationRevision ||
+      (this.changes && !committedRefusal)
+    )
+      return false;
     try {
       const result = cloudSession
         .pick({ session_id: true, org_id: true })
