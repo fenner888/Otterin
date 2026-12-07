@@ -96,8 +96,24 @@ struct ConnectorUpdaterHarness {
         precondition(!ConnectorUpdater.canRegisterPersonalLoginItem(from: source, target: personal))
         precondition(ConnectorUpdater.canRegisterPersonalLoginItem(from: personal, target: personal))
 
-        try files.createDirectory(at: account, withIntermediateDirectories: false)
-        let transaction = try ConnectorUpdater.createTransaction(in: account)
+        try checkInterruptedInstallCleanup()
+        print("PASS install preflight, personal copy policy, interruption cleanup and login-item target")
+    }
+
+    static func checkInterruptedInstallCleanup() throws {
+        let files = FileManager.default
+        let alias = URL(fileURLWithPath: "/var/tmp", isDirectory: true)
+        let physical = URL(fileURLWithPath: "/private/var/tmp", isDirectory: true)
+        let root = try ConnectorUpdater.privateDirectory(in: alias.resolvingSymlinksInPath())
+        defer { try? files.removeItem(at: root) }
+        let transaction = try ConnectorUpdater.createTransaction(in: root)
+        let stageName = transaction.directory.lastPathComponent
+        for temp in [alias, physical] {
+            let stage = temp.appendingPathComponent(root.lastPathComponent).appendingPathComponent(stageName)
+            precondition(files.fileExists(atPath: stage.path), "Both macOS temporary path spellings must reach the stage")
+        }
+        let other = root.appendingPathComponent(".otterin-update-stage-" + UUID().uuidString)
+        try files.createSymbolicLink(at: other, withDestinationURL: transaction.directory)
         do {
             let helper = Process()
             helper.executableURL = URL(fileURLWithPath: "/bin/sleep")
@@ -109,12 +125,12 @@ struct ConnectorUpdaterHarness {
                 helper.waitUntilExit()
             }
             try transaction.lock.close()
-            precondition(!ConnectorUpdater.cleanInterruptedInstalls(in: account), "Cleanup removed a live transaction")
+            precondition(!ConnectorUpdater.cleanInterruptedInstalls(in: root), "Cleanup removed a live transaction")
         }
-        precondition(ConnectorUpdater.cleanInterruptedInstalls(in: account), "Cleanup did not remove an unlocked transaction")
+        precondition(ConnectorUpdater.cleanInterruptedInstalls(in: root), "Cleanup did not remove an unlocked transaction")
         precondition(!files.fileExists(atPath: transaction.directory.path))
-        precondition(files.fileExists(atPath: source.path))
-        print("PASS install preflight, personal copy policy, interruption cleanup and login-item target")
+        let symlinkDestination = try files.destinationOfSymbolicLink(atPath: other.path)
+        precondition(symlinkDestination == transaction.directory.path)
     }
 
     static func checkInstallDiagnostics() {

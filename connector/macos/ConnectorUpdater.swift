@@ -465,10 +465,11 @@ enum ConnectorUpdater {
 
     static func cleanInterruptedInstalls(in parent: URL) -> Bool {
         guard isWritableDirectory(parent),
-            let children = try? FileManager.default.contentsOfDirectory(at: parent, includingPropertiesForKeys: [.creationDateKey])
+            let names = try? FileManager.default.contentsOfDirectory(atPath: parent.path)
         else { return false }
         var interrupted = false
-        for directory in children where transactionNameIsValid(directory.lastPathComponent) {
+        for name in names where transactionNameIsValid(name) {
+            let directory = parent.appendingPathComponent(name, isDirectory: true)
             guard let info = fileStatus(directory), info.st_uid == getuid(),
                 (info.st_mode & 0o777) == 0o700, isDirectory(directory),
                 !directoryEntryExists(directory.appendingPathComponent(keepBackupName))
