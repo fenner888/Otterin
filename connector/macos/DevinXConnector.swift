@@ -134,7 +134,7 @@ private final class ConnectorModel: ObservableObject {
     @Published private(set) var updateRetryDate: Date?
     @Published var updateCheckMessage: String?
     @Published var isInstallingUpdate = false
-    @Published var updateInstallFailed = CommandLine.arguments.contains(ConnectorUpdater.failureArgument)
+    @Published var updateInstallFailure = ConnectorUpdater.restartFailureMessage(CommandLine.arguments)
     @Published var updateInstallMessage: String?
 
     private let runtime = ConnectorProcessSupervisor()
@@ -234,15 +234,17 @@ private final class ConnectorModel: ObservableObject {
             ConnectorUpdater.isNewer(version, than: currentVersion)
         else { return }
         isInstallingUpdate = true
-        updateInstallFailed = false
+        updateInstallFailure = nil
         updateInstallMessage = "Downloading update…"
         Task {
             do {
-                let assets = try ConnectorUpdater.assets(for: release)
-                let workspace = try ConnectorUpdater.privateDirectory(in: FileManager.default.temporaryDirectory)
+                let assets = try ConnectorUpdater.stage(.release) { try ConnectorUpdater.assets(for: release) }
+                let workspace = try ConnectorUpdater.stage(.temporaryDirectory) {
+                    try ConnectorUpdater.privateDirectory(in: FileManager.default.temporaryDirectory)
+                }
                 defer { try? FileManager.default.removeItem(at: workspace) }
-                let checksum = try await ConnectorUpdater.download(assets.checksum, into: workspace)
-                let dmg = try await ConnectorUpdater.download(assets.dmg, into: workspace)
+                let checksum = try await ConnectorUpdater.download(assets.checksum, into: workspace, stage: .checksumDownload)
+                let dmg = try await ConnectorUpdater.download(assets.dmg, into: workspace, stage: .imageDownload)
                 updateInstallMessage = "Verifying and preparing update…"
                 let staging = try await Task.detached {
                     try ConnectorUpdater.prepare(dmg: dmg, checksum: checksum, workspace: workspace, version: version)
@@ -258,7 +260,8 @@ private final class ConnectorModel: ObservableObject {
                 NSApplication.shared.terminate(nil)
             } catch {
                 isInstallingUpdate = false
-                updateInstallFailed = true
+                updateInstallFailure = (error as? ConnectorUpdateFailure)?.stage.failureMessage()
+                    ?? "Could not finish installing the update."
                 updateInstallMessage = nil
             }
         }
@@ -950,8 +953,8 @@ private struct ConnectorView: View {
                         if let message = model.updateInstallMessage {
                             Text(message).font(.caption).foregroundStyle(.secondary)
                         }
-                        if model.updateInstallFailed {
-                            Text("Could not install the update. Try again or install it from the official release page.")
+                        if let failure = model.updateInstallFailure {
+                            Text(failure)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             Button("Open release page") { model.openAvailableUpdate() }

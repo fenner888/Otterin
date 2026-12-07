@@ -55,6 +55,14 @@ signed DMG, replaces the app, and reopens it without changing pairing. If instal
 **Open release page** lets you install the notarized DMG manually. Older Connector versions
 without **Install update** need that manual replacement once.
 
+If an update fails, quit Connector from its menu-bar menu. In Finder, open the official
+notarized DMG, drag **Otterin Connector** to the folder containing your current installation
+(usually **Applications**), and choose **Replace**. Then reopen
+Connector. Replace the app rather than using its **Uninstall** action, which removes pairing.
+If Finder refuses the replacement, ask the Mac administrator to install it rather than bypassing
+macOS permissions in Terminal. For updater builds that show a failing step, developers can also
+filter Console for subsystem `com.devinx.connector` and category `Update`.
+
 On a Store-packaged Windows installation, use **Check for updates** and **Install update** inside
 Connector. Microsoft Store manages the installation; reopen Connector if the Store closes it.
 **Open Microsoft Store** remains available on unpackaged copies and if an in-app update fails.
