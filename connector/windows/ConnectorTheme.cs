@@ -136,6 +136,9 @@ internal sealed class ConnectorPage : FlowLayoutPanel
         FlowDirection = FlowDirection.TopDown;
         WrapContents = false;
         AutoScroll = true;
+        // FlowLayoutPanel's bottom padding is not included in its scroll extent.
+        // Reserve trailing space so the last wrapped caption can scroll fully into view.
+        AutoScrollMargin = new Size(0, 24);
         Padding = new Padding(24, 20, 24, 24);
         BackColor = ConnectorTheme.Canvas;
     }
