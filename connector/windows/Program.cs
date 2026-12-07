@@ -685,11 +685,15 @@ internal sealed class ConnectorForm : Form
         botPage.ScrollControlIntoView(mailboxNotice);
     }
 
+    private void UpdateMailboxRequestCount(int count)
+    {
+        navigationButtons[1].Text = count > 0 ? $"Bot access ({count})" : "Bot access";
+        navigationButtons[1].AccessibleName = navigationButtons[1].Text;
+    }
+
     private void RenderMailbox(ConnectorMailbox mailbox)
     {
-        navigationButtons[1].Text = mailbox.AccessRequests.Count > 0
-            ? $"Bot access ({mailbox.AccessRequests.Count})" : "Bot access";
-        navigationButtons[1].AccessibleName = navigationButtons[1].Text;
+        UpdateMailboxRequestCount(mailbox.AccessRequests.Count(request => !request.Expired));
         mailboxNotice.Text = "";
         while (mailboxPanel.Controls.Count > 0) mailboxPanel.Controls[0].Dispose();
         mailboxPanel.Controls.Add(new Label { Text = mailbox.Configured ? "Enabled" : "Off", AutoSize = true });
@@ -852,6 +856,7 @@ internal sealed class ConnectorForm : Form
         {
             var canAllow = CanAllow();
             var active = ActiveRequests();
+            UpdateMailboxRequestCount(active.Length);
             var sameCreator = HasSameCreator(active);
             panel.Visible = active.Length > 0;
             allowAll.Visible = active.Length > 1;
