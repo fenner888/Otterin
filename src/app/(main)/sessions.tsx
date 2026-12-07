@@ -25,6 +25,7 @@ import {
   ComputerSessionRow,
 } from '@components/sessions/ComputerSessionRow';
 import { useConnections } from '@auth/ConnectionContext';
+import { useCloudAccess } from '@auth/cloudAccess';
 import { hapticLight } from '@lib/haptics';
 
 export default function SessionsScreen() {
@@ -33,6 +34,7 @@ export default function SessionsScreen() {
   const queryClient = useQueryClient();
   const sessionsQuery = useComputerSessions();
   const { computers, connectionError, refreshComputers } = useConnections();
+  const cloudEnabled = useCloudAccess((state) => state.enabled);
   const [search, setSearch] = useState('');
 
   const sessions = useMemo(() => {
@@ -85,6 +87,21 @@ export default function SessionsScreen() {
         </Pressable>
         <Text className="text-text-hi text-text20 flex-1">Sessions</Text>
       </View>
+
+      {cloudEnabled && (
+        <View className="flex-row gap-2 px-5 pb-3">
+          <View className="bg-tint-blue rounded-button px-4 py-2">
+            <Text className="text-brand-text text-text14">Local</Text>
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            className="bg-tint-secondary rounded-button px-4 py-2"
+            onPress={() => router.push('/cloud')}
+          >
+            <Text className="text-text-mid text-text14">Cloud</Text>
+          </Pressable>
+        </View>
+      )}
 
       <View className="px-5 pb-3">
         <View className="flex-row items-center bg-surface1 rounded-input px-4 py-2.5 border border-border-subtle">

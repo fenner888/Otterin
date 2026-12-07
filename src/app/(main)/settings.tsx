@@ -6,6 +6,8 @@ import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useQueryClient } from '@tanstack/react-query';
 import { useConnections } from '@auth/ConnectionContext';
+import { CloudAccessSettings } from '@auth/CloudAccessSettings';
+import { disconnectCloud, useCloudAccess } from '@auth/cloudAccess';
 import { computerTransportLabel } from '@auth/pairedComputers';
 import { branding } from '@lib/branding';
 import { confirmAction } from '@lib/confirm';
@@ -39,20 +41,22 @@ export default function SettingsScreen() {
   const sessionListInterval = formatRefreshInterval(refreshIntervals.sessionList);
   const activityInterval = formatRefreshInterval(refreshIntervals.activity);
   const [wipeError, setWipeError] = useState<string | null>(null);
+  const cloudEnabled = useCloudAccess((state) => state.enabled);
 
   function handleWipe() {
     confirmAction(
       {
         title: 'Wipe local data?',
-        message:
-          'This removes paired-computer keys and cached session data from this iPhone. Your local sessions are not affected.',
+        message: cloudEnabled
+          ? 'This removes paired-computer keys, Cloud credentials, and cached session data from this iPhone. Your sessions are not affected.'
+          : 'This removes paired-computer keys and cached session data from this iPhone. Your local sessions are not affected.',
         confirmLabel: 'Wipe all',
         destructive: true,
       },
       async () => {
         setWipeError(null);
         try {
-          await disconnectAll();
+          await Promise.all([disconnectAll(), disconnectCloud()]);
           await purgeUserScopedStorage();
           queryClient.clear();
           router.replace('/(onboarding)');
@@ -111,6 +115,7 @@ export default function SettingsScreen() {
               <Text className="text-failed text-text12">{connectionError}</Text>
             </View>
           )}
+          <CloudAccessSettings />
         </View>
 
         <Text className="text-text-low text-text12 font-medium uppercase mb-2">Appearance</Text>

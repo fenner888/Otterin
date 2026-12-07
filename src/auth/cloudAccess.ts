@@ -1,0 +1,138 @@
+import { create } from 'zustand';
+import { z } from 'zod';
+
+import { deleteSecret, getSecret, storeSecret } from './keychain';
+
+const credentialsKey = 'otterin.cloud.pat.v1';
+const credentialsSchema = z
+  .object({
+    pat: z
+      .string()
+      .trim()
+      .regex(/^cog_[A-Za-z0-9_-]+$/)
+      .max(512),
+    orgId: z
+      .string()
+      .trim()
+      .regex(/^org[-_][A-Za-z0-9_-]+$/)
+      .max(128),
+  })
+  .strict();
+
+type CloudAccess = {
+  ready: boolean;
+  enabled: boolean;
+  busy: boolean;
+};
+
+export const useCloudAccess = create<CloudAccess>(() => ({
+  ready: false,
+  enabled: false,
+  busy: false,
+}));
+
+let credentials: z.infer<typeof credentialsSchema> | null = null;
+let initialization: Promise<void> | undefined;
+let storageWrite: Promise<void> | undefined;
+let revision = 0;
+const inFlight = new Set<AbortController>();
+
+export function initializeCloudAccess(): Promise<void> {
+  const startedAt = revision;
+  initialization ??= (async () => {
+    try {
+      const stored = await getSecret(credentialsKey);
+      if (stored && startedAt === revision) {
+        const result = credentialsSchema.safeParse(JSON.parse(stored));
+        if (result.success) credentials = result.data;
+      }
+    } catch {
+      // An unreadable record must not enable Cloud.
+    } finally {
+      useCloudAccess.setState({ ready: true, enabled: credentials !== null });
+    }
+  })();
+  return initialization;
+}
+
+export async function connectCloud(pat: string, orgId: string): Promise<void> {
+  const { ready, enabled, busy } = useCloudAccess.getState();
+  if (!ready || enabled || busy) throw new Error('Cloud settings are not available.');
+  const result = credentialsSchema.safeParse({ pat, orgId });
+  if (!result.success) throw new Error('Enter a Devin personal access token and organization ID.');
+
+  const startedAt = ++revision;
+  useCloudAccess.setState({ busy: true });
+  try {
+    storageWrite = storeSecret(credentialsKey, JSON.stringify(result.data));
+    await storageWrite;
+    if (startedAt !== revision) return;
+    credentials = result.data;
+    useCloudAccess.setState({ enabled: true });
+  } catch {
+    throw new Error('Cloud credentials could not be stored securely.');
+  } finally {
+    storageWrite = undefined;
+    if (startedAt === revision) useCloudAccess.setState({ busy: false });
+  }
+}
+
+export async function disconnectCloud(): Promise<void> {
+  const startedAt = ++revision;
+  credentials = null;
+  for (const controller of inFlight) controller.abort();
+  useCloudAccess.setState({ enabled: false, busy: true });
+  try {
+    await storageWrite?.catch(() => {});
+    await deleteSecret(credentialsKey);
+  } catch {
+    throw new Error('Cloud credentials could not be removed. Try again.');
+  } finally {
+    if (startedAt === revision) useCloudAccess.setState({ busy: false });
+  }
+}
+
+export async function requestCloud(
+  path: `/sessions${string}`,
+  { signal }: { signal?: AbortSignal } = {},
+): Promise<unknown> {
+  if (!credentials || !useCloudAccess.getState().enabled || signal?.aborted) {
+    throw new Error('Cloud access is off.');
+  }
+  const { pat, orgId } = credentials;
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  inFlight.add(controller);
+  signal?.addEventListener('abort', cancel);
+  const timeout = setTimeout(cancel, 15_000);
+
+  try {
+    let response: Response;
+    try {
+      response = await fetch(`https://api.devin.ai/v3/organizations/${orgId}${path}`, {
+        headers: { Authorization: `Bearer ${pat}`, Accept: 'application/json' },
+        redirect: 'error',
+        signal: controller.signal,
+      });
+    } catch {
+      throw new Error('Could not connect to Devin.');
+    }
+    if (response.status === 401 || response.status === 403) {
+      throw new Error('Devin denied access. Check your token, organization, and permissions.');
+    }
+    if (response.status === 429)
+      throw new Error('Devin is rate limiting requests. Try again later.');
+    if (!response.ok) throw new Error('Could not load the Cloud session data.');
+    try {
+      const data: unknown = await response.json();
+      if (controller.signal.aborted) throw new Error();
+      return data;
+    } catch {
+      throw new Error('Could not read the response from Devin.');
+    }
+  } finally {
+    clearTimeout(timeout);
+    signal?.removeEventListener('abort', cancel);
+    inFlight.delete(controller);
+  }
+}

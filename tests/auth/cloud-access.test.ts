@@ -1,0 +1,136 @@
+import {
+  cloudBotId,
+  cloudSessionStatus,
+  cloudWebUrl,
+  getCloudSession,
+  listCloudMessages,
+  listCloudSessions,
+} from '@api/cloudSessions';
+import {
+  connectCloud,
+  disconnectCloud,
+  initializeCloudAccess,
+  useCloudAccess,
+} from '@auth/cloudAccess';
+import { deleteSecret, getSecret, storeSecret } from '@auth/keychain';
+import { statusLabels } from '@theme/tokens';
+
+jest.mock('@auth/keychain', () => ({
+  deleteSecret: jest.fn(async () => {}),
+  getSecret: jest.fn(async () => null),
+  storeSecret: jest.fn(async () => {}),
+}));
+
+const credential = ['cog', 'test', 'placeholder'].join('_');
+const org = 'org-cloud-test';
+const creator = 'bot-123';
+const example = {
+  session_id: 'abcdef',
+  title: 'Demo',
+  status: 'running',
+  status_detail: 'waiting_for_user',
+  url: 'https://app.devin.ai/sessions/abcdef',
+  user_id: creator,
+};
+
+function json(data: unknown): Response {
+  return { ok: true, status: 200, json: async () => data } as Response;
+}
+
+describe('Cloud access', () => {
+  const fetchMock = jest.spyOn(globalThis, 'fetch');
+
+  beforeAll(async () => {
+    await initializeCloudAccess();
+  });
+
+  beforeEach(() => fetchMock.mockReset());
+  afterEach(async () => disconnectCloud());
+  afterAll(() => fetchMock.mockRestore());
+
+  it('does not send any Cloud requests without explicit opt-in', async () => {
+    expect(getSecret).toHaveBeenCalledWith('otterin.cloud.pat.v1');
+    expect(useCloudAccess.getState().enabled).toBe(false);
+    await expect(listCloudSessions()).rejects.toThrow('Cloud access is off.');
+    await expect(getCloudSession('abcdef')).rejects.toThrow('Cloud access is off.');
+    await expect(listCloudMessages('abcdef')).rejects.toThrow('Cloud access is off.');
+    await expect(connectCloud('not a token', org)).rejects.toThrow('Enter a Devin');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('saves opted-in credentials without sending a request and validates paginated v3 reads', async () => {
+    await connectCloud(credential, org);
+    expect(storeSecret).toHaveBeenCalledWith(
+      'otterin.cloud.pat.v1',
+      JSON.stringify({ pat: credential, orgId: org }),
+    );
+    expect(useCloudAccess.getState().enabled).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+    fetchMock
+      .mockResolvedValueOnce(json({ items: [example], has_next_page: true, end_cursor: 'a?b' }))
+      .mockResolvedValueOnce(json({ items: [] }))
+      .mockResolvedValueOnce(json(example))
+      .mockResolvedValueOnce(
+        json({ items: [{ event_id: '1', source: 'devin', message: 'Hi', created_at: 1 }] }),
+      )
+      .mockResolvedValueOnce(json({ items: [{ ...example, status: 123 }] }));
+
+    const first = await listCloudSessions();
+    await expect(listCloudSessions(first.end_cursor ?? undefined)).resolves.toEqual({
+      items: [],
+      has_next_page: false,
+    });
+    const detail = await getCloudSession('abcdef');
+    expect(cloudBotId(detail)).toBe(creator);
+    expect(cloudBotId({ ...detail, bot_id: 'bot-456' })).toBe('bot-456');
+    expect(cloudBotId({ ...detail, user_id: 'regular-user' })).toBeUndefined();
+    expect(cloudSessionStatus(detail)).toBe(statusLabels.waitingForResponse);
+    expect(cloudWebUrl(detail.url)).toBe(example.url);
+    expect(cloudWebUrl('https://app.devin.ai.example.com/sessions/a')).toBeUndefined();
+    expect(cloudWebUrl('https://foo@app.devin.ai/sessions/a')).toBeUndefined();
+    await expect(listCloudMessages('devin-abcdef')).resolves.toMatchObject({
+      items: [{ message: 'Hi' }],
+    });
+    await expect(listCloudSessions()).rejects.toThrow('unexpected response');
+    await expect(getCloudSession('../admin')).rejects.toThrow();
+
+    const base = 'https://api.devin.ai/v3/organizations/org-cloud-test/sessions';
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      `${base}?first=50`,
+      `${base}?first=50&after=a%3Fb`,
+      `${base}/devin-abcdef`,
+      `${base}/devin-abcdef/messages?first=50`,
+      `${base}?first=50`,
+    ]);
+    expect(fetchMock).toHaveBeenCalledWith(
+      `${base}?first=50`,
+      expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: `Bearer ${credential}` }),
+        redirect: 'error',
+      }),
+    );
+  });
+
+  it('aborts requests and stops new reads as soon as sign-out begins', async () => {
+    await connectCloud(credential, org);
+    let finish: (response: Response) => void = () => {};
+    fetchMock.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const running = listCloudSessions();
+    const signal = fetchMock.mock.calls[0]?.[1]?.signal;
+    expect(signal?.aborted).toBe(false);
+
+    const signOut = disconnectCloud();
+    expect(signal?.aborted).toBe(true);
+    await expect(getCloudSession('abcdef')).rejects.toThrow('Cloud access is off.');
+    finish(json({ items: [example] }));
+    await expect(running).rejects.toThrow('Could not read');
+    await signOut;
+    expect(deleteSecret).toHaveBeenCalledWith('otterin.cloud.pat.v1');
+    expect(useCloudAccess.getState().enabled).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});

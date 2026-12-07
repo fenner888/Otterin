@@ -1,0 +1,141 @@
+import { z } from 'zod';
+
+import { requestCloud } from '@auth/cloudAccess';
+import { statusLabels, type StatusLabelKey } from '@theme/tokens';
+
+export const cloudQueryKey = ['cloud'] as const;
+
+const sessionIdSchema = z
+  .string()
+  .regex(/^(?:devin-)?[A-Za-z0-9][A-Za-z0-9_-]*$/)
+  .max(128);
+const botIdSchema = z
+  .string()
+  .regex(/^bot-[A-Za-z0-9_-]+$/)
+  .max(128);
+const cursorSchema = z.string().min(1).max(4096);
+
+const cloudSessionSchema = z.object({
+  session_id: sessionIdSchema,
+  url: z.string().max(2048),
+  title: z.string().nullish(),
+  status: z.string(),
+  status_detail: z.string().nullish(),
+  user_id: z.string().nullish(),
+  bot_id: z.string().nullish(),
+});
+
+const cloudMessageSchema = z.object({
+  event_id: z.string(),
+  source: z.enum(['devin', 'user']),
+  message: z.string(),
+  created_at: z.number().int(),
+});
+
+function pageSchema<T extends z.ZodTypeAny>(item: T) {
+  return z.object({
+    items: z.array(item),
+    has_next_page: z.boolean().default(false),
+    end_cursor: cursorSchema.nullish(),
+  });
+}
+
+const sessionPageSchema = pageSchema(cloudSessionSchema);
+const messagePageSchema = pageSchema(cloudMessageSchema);
+
+export type CloudSession = z.infer<typeof cloudSessionSchema>;
+
+function parseReply<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, data: unknown): T {
+  const result = schema.safeParse(data);
+  if (!result.success) throw new Error('Devin returned an unexpected response.');
+  return result.data;
+}
+
+function pageQuery(after?: string): string {
+  return after ? `?first=50&after=${encodeURIComponent(cursorSchema.parse(after))}` : '?first=50';
+}
+
+function sessionPath(id: string): `/sessions/${string}` {
+  const valid = sessionIdSchema.parse(id);
+  return `/sessions/${valid.startsWith('devin-') ? valid : `devin-${valid}`}`;
+}
+
+export function isCloudSessionId(value: unknown): value is string {
+  return sessionIdSchema.safeParse(value).success;
+}
+
+export async function listCloudSessions(after?: string, signal?: AbortSignal) {
+  return parseReply(
+    sessionPageSchema,
+    await requestCloud(`/sessions${pageQuery(after)}`, { signal }),
+  );
+}
+
+export async function getCloudSession(id: string, signal?: AbortSignal) {
+  return parseReply(cloudSessionSchema, await requestCloud(sessionPath(id), { signal }));
+}
+
+export async function listCloudMessages(id: string, after?: string, signal?: AbortSignal) {
+  return parseReply(
+    messagePageSchema,
+    await requestCloud(`${sessionPath(id)}/messages${pageQuery(after)}`, { signal }),
+  );
+}
+
+export function cloudBotId(session: CloudSession): string | undefined {
+  for (const candidate of [session.bot_id, session.user_id]) {
+    const parsed = botIdSchema.safeParse(candidate);
+    if (parsed.success) return parsed.data;
+  }
+}
+
+export function cloudSessionStatus(session: CloudSession): string {
+  const status = session.status_detail;
+  let label: StatusLabelKey;
+  if (session.status === 'running') {
+    label =
+      status === 'waiting_for_user'
+        ? 'waitingForResponse'
+        : status === 'waiting_for_approval'
+          ? 'approvalRequired'
+          : status === 'finished'
+            ? 'done'
+            : 'working';
+  } else if (
+    session.status === 'suspended' &&
+    (status?.includes('limit') || status === 'out_of_quota' || status === 'out_of_credits')
+  ) {
+    label = 'exceededLimit';
+  } else {
+    switch (session.status) {
+      case 'new':
+      case 'claimed':
+      case 'resuming':
+        label = 'settingUp';
+        break;
+      case 'suspended':
+        label = 'sleeping';
+        break;
+      case 'exit':
+        label = 'done';
+        break;
+      case 'error':
+        label = 'crashed';
+        break;
+      default:
+        label = 'unknown';
+    }
+  }
+  return statusLabels[label];
+}
+
+export function cloudWebUrl(value: string): string | undefined {
+  try {
+    const url = new URL(value);
+    if (url.origin === 'https://app.devin.ai' && !url.username && !url.password) {
+      return url.toString();
+    }
+  } catch {
+    return undefined;
+  }
+}

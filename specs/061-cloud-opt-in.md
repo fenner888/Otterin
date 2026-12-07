@@ -1,0 +1,31 @@
+# Phase 61 — Optional Cloud sessions
+
+This phase extends [Local-only Otterin](041-local-only-otterin.md) without
+changing Local session discovery, pairing, onboarding, or navigation when
+Cloud access is off.
+
+- In Settings → Connections, turn on **Cloud access** by adding a Devin
+  personal access token (PAT) and organization ID. Request the shortest
+  useful PAT lifetime. Token permissions are those of its owner.
+- Cloud is off until the new device-only SecureStore record exists. Legacy
+  Cloud credentials are not reused. Turning the switch off signs out, deletes
+  the record, aborts in-flight requests and evicts Cloud data from memory.
+  Wipe all local data also deletes the Cloud record. Sign-out does not revoke
+  the PAT at Devin and does not touch the Local pairing.
+- Sessions exposes Local and Cloud sources after opt-in. Cloud uses
+  the [organization-scoped v3 API](https://docs.devin.ai/api-reference/personal-access-tokens)
+  for paginated session lists and read-only session detail/messages. A
+  token is sent only to the Devin API service. Cloud detail links only to
+  HTTPS on `app.devin.ai`. No Cloud requests are allowed before credentials
+  load successfully or after sign-out, including deep links.
+- The published v3 API has no Bot directory and does not guarantee Bot
+  attribution. Display a Bot group only when the provider response
+  identifies a Bot; use **Cloud** for unreported or unrecognized creators.
+  Grouping is presentation only and must never authorize Connector actions.
+- No Local content is sent to Cloud in this phase. Creating and messaging
+  from the phone is handled in the separate handoff phase.
+
+Tests cover disabled and signed-out transport, aborted requests, credential
+cleanup, API shapes, list pagination, status vocabulary, safe external links,
+and the route guard. A new release requires review of the updated privacy
+disclosures and a side-by-side Local/Cloud parity review.

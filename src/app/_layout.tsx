@@ -4,6 +4,7 @@
  */
 
 import '../../global.css';
+import { useEffect } from 'react';
 import { AppState, Platform } from 'react-native';
 import { Stack, Redirect, useSegments } from 'expo-router';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -17,6 +18,8 @@ import {
 import NetInfo from '@react-native-community/netinfo';
 import { ThemeProvider, useTheme, loadThemePreference } from '@theme/index';
 import { ConnectionProvider, useConnections } from '@auth/ConnectionContext';
+import { initializeCloudAccess, useCloudAccess } from '@auth/cloudAccess';
+import { cloudQueryKey } from '@api/cloudSessions';
 import { ErrorBoundary } from '@components/ErrorBoundary';
 import { PrivacyShield } from '@components/PrivacyShield';
 
@@ -53,6 +56,7 @@ function InitialRoute() {
   const segments = useSegments();
 
   const inOnboarding = segments[0] === '(onboarding)';
+  if (segments[0] === 'cloud') return null;
 
   // Wait for the Keychain check before redirecting — otherwise every
   // authenticated cold start flashes the onboarding screen.
@@ -80,12 +84,23 @@ function ThemedStack() {
       >
         <Stack.Screen name="(onboarding)" />
         <Stack.Screen name="(main)" />
+        <Stack.Screen name="cloud" />
       </Stack>
     </>
   );
 }
 
 export default function RootLayout() {
+  useEffect(() => {
+    initializeCloudAccess();
+    return useCloudAccess.subscribe((state, previous) => {
+      if (previous.enabled && !state.enabled) {
+        queryClient.cancelQueries({ queryKey: cloudQueryKey });
+        queryClient.removeQueries({ queryKey: cloudQueryKey });
+      }
+    });
+  }, []);
+
   return (
     <SafeAreaProvider>
       <QueryClientProvider client={queryClient}>

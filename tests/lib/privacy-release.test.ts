@@ -69,7 +69,7 @@ describe('release privacy configuration', () => {
     expect(packageJson.engines?.node).toBe(nodeVersion);
   });
 
-  it('keeps the in-app privacy screen Local-only', () => {
+  it('discloses separate Local and optional Cloud paths', () => {
     const privacyScreen = readFileSync(
       resolve(repositoryRoot, 'src/app/(main)/privacy.tsx'),
       'utf8',
@@ -78,6 +78,8 @@ describe('release privacy configuration', () => {
     expect(privacyScreen).toContain('directly from your computer over Tailscale');
     expect(privacyScreen).toContain('Paired-device keys stay in the system Keychain');
     expect(privacyScreen).not.toContain('prompt templates');
+    expect(privacyScreen).toContain('Cloud access is off by default.');
+    expect(privacyScreen).toContain('No Local session content is sent.');
     expect(privacyScreen).not.toMatch(/Devin Cloud|Devin API|api\.devin\.ai|official Devin MCP/i);
   });
 
@@ -97,6 +99,7 @@ describe('release privacy configuration', () => {
 
     const privacyPolicy = readFileSync(resolve(repositoryRoot, 'PRIVACY.md'), 'utf8');
     expect(privacyPolicy).toContain('randomized token');
+    expect(privacyPolicy).toContain('Cloud access is off by default.');
     expect(privacyPolicy).not.toMatch(/Devin Cloud|Devin API|api\.devin\.ai|official Devin MCP/i);
 
     const privacyReview = readFileSync(

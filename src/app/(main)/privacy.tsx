@@ -36,6 +36,11 @@ const rows = [
       'If you choose Tailscale, it supplies private network reachability between your devices. Otterin still authenticates every bridge request, and no Otterin-operated relay receives the session.',
   },
   {
+    title: 'Optional Cloud access',
+    detail:
+      'Cloud access is off by default. If you enable it, your personal access token stays in the device Keychain and is sent only to Devin to load Cloud sessions. No Local session content is sent. Turning Cloud access off removes the saved credentials and clears the Cloud results.',
+  },
+  {
     title: 'App delivery',
     detail:
       'The installed app may contact Expo over TLS to check for compatible Otterin updates. Expo may receive the device operating system, project ID, normal network metadata, and a randomized installation token. This release does not register your iPhone for remote push notifications.',
