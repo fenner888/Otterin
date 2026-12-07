@@ -662,6 +662,25 @@ private struct MailboxView: View {
     @State private var start = false
     @State private var disconnecting = false
 
+    private func grantError(workspaces: [MailboxWorkspace]) -> String? {
+        if botId.range(of: #"\Abot-[A-Za-z0-9_-]{1,124}\z"#, options: .regularExpression) == nil {
+            return "Bot ID must start with bot- and contain 5 to 128 letters, numbers, hyphens, or underscores."
+        }
+        if userId.range(of: #"\A[A-Za-z0-9_-]{1,128}\z"#, options: .regularExpression) == nil {
+            return "Devin creator user ID must contain 1 to 128 letters, numbers, hyphens, or underscores."
+        }
+        if cloudSessionId.range(of: #"\Adevin-[A-Za-z0-9_-]{0,122}\z"#, options: .regularExpression) == nil {
+            return "Cloud session ID must start with devin- and contain at most 128 letters, numbers, hyphens, or underscores."
+        }
+        if workspaceId.range(of: #"\Aworkspace_[A-Za-z0-9_-]{43}\z"#, options: .regularExpression) == nil ||
+            !workspaces.contains(where: { $0.id == workspaceId }) {
+            return "Choose an available workspace."
+        }
+        if !status && !start { return "Choose at least one action." }
+        if !(1...30).contains(days) { return "Enter an expiry from 1 to 30 days." }
+        return nil
+    }
+
     var body: some View {
         GroupBox("Bot mailbox") {
             VStack(alignment: .leading, spacing: 8) {
@@ -711,14 +730,19 @@ private struct MailboxView: View {
                         Toggle("Read workspace status", isOn: $status)
                         Toggle("Request starts (iPhone approval required)", isOn: $start)
                         Stepper("Expires in \(days) day(s)", value: $days, in: 1...30)
+                        let validationError = grantError(workspaces: mailbox.workspaces)
+                        if let validationError {
+                            Text(validationError).foregroundStyle(.red)
+                        }
                         Button("Save grant") {
+                            guard grantError(workspaces: mailbox.workspaces) == nil else { return }
                             model.mailboxCommand("mailbox_grant", ["grant": [
                                 "botId": botId, "userId": userId, "cloudSessionId": cloudSessionId,
                                 "workspaceId": workspaceId, "status": status, "start": start,
                                 "expiresAt": Int64(Date().timeIntervalSince1970 * 1_000) + Int64(days) * 86_400_000
                             ]])
                         }
-                        .disabled(botId.isEmpty || userId.isEmpty || cloudSessionId.isEmpty || workspaceId.isEmpty || (!status && !start))
+                        .disabled(validationError != nil)
                     }
                 }
                 if let notice = model.mailboxNotice { Text(notice).foregroundStyle(.secondary) }
