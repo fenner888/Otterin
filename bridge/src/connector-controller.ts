@@ -256,6 +256,7 @@ export class ConnectorController {
             allowSessionContent: command.allowSessionContent,
             allowSessionPrompt: command.allowSessionPrompt,
             allowSessionCreate: command.allowSessionCreate,
+            allowSessionAutoApprove: command.allowSessionAutoApprove,
           });
           if (!updated) throw new Error('Paired device update was rejected');
           this.writeDevices();
@@ -302,6 +303,7 @@ export class ConnectorController {
         allowSessionContent: device.permissions.includes('session:content:read'),
         allowSessionPrompt: device.permissions.includes('session:prompt:send'),
         allowSessionCreate: device.permissions.includes('session:create'),
+        allowSessionAutoApprove: device.permissions.includes('session:auto-approve:configure'),
       })),
     });
   }

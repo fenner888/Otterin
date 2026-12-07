@@ -60,6 +60,7 @@ export const bridgePermissionSchema = z.enum([
   'session:content:read',
   'session:prompt:send',
   'session:create',
+  'session:auto-approve:configure',
 ]);
 export const sessionPermissionDecisionSchema = z.enum([
   'allow_once',
@@ -157,7 +158,7 @@ const elicitationContentValueSchema = z.union([
 ]);
 
 const elicitationContentSchema = z
-  .record(elicitationContentValueSchema)
+  .record(z.string(), elicitationContentValueSchema)
   .superRefine((value, context) => {
     const keys = Object.keys(value);
     if (keys.length > 16 || keys.some((key) => [...key].length > 160)) {

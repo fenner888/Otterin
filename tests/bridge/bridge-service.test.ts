@@ -406,12 +406,46 @@ describe('authenticated Desktop Bridge service', () => {
         envelope(
           'session.prompt',
           { sessionId: handle, text: 'Continue.', autoApprove: true },
-          ['session:prompt:send'],
+          ['session:prompt:send', 'session:auto-approve:configure'],
         ),
         context(),
       ),
     ).resolves.toEqual({ status: 409, body: { error: 'auto_approve_unavailable' } });
     expect(adapter.prompts[0]).toMatchObject({ autoApprove: true });
+  });
+
+  it('requires a separate grant to enable auto-approve on follow-up prompts', async () => {
+    const bridge = service();
+    const listed = await bridge.handle(
+      envelope('session.list', {}, ['session:metadata:read']),
+      context(),
+    );
+    const sessionId = (listed.body as { sessions: Array<{ id: string }> }).sessions[0]?.id;
+    const body = { sessionId, text: 'Continue.', autoApprove: true };
+    await expect(
+      bridge.handle(envelope('session.prompt', body, ['session:prompt:send']), context()),
+    ).resolves.toEqual({ status: 404, body: { error: 'not_found' } });
+    expect(adapter.prompts).toEqual([]);
+
+    await expect(
+      bridge.handle(
+        envelope('session.prompt', { ...body, autoApprove: false }, ['session:prompt:send']),
+        context(),
+      ),
+    ).resolves.toEqual({ status: 200, body: { accepted: true } });
+    await expect(
+      bridge.handle(
+        envelope('session.prompt', body, [
+          'session:prompt:send',
+          'session:auto-approve:configure',
+        ]),
+        context(),
+      ),
+    ).resolves.toEqual({ status: 200, body: { accepted: true } });
+    expect(adapter.prompts).toEqual([
+      { sessionId: 'raw-private-session-id', text: 'Continue.', autoApprove: false },
+      { sessionId: 'raw-private-session-id', text: 'Continue.', autoApprove: true },
+    ]);
   });
 
   it('maps cancellation of an idle turn to conflict and conceals unknown handles', async () => {
@@ -810,11 +844,42 @@ describe('authenticated Desktop Bridge service', () => {
         envelope(
           'session.create',
           { workspaceId, modelId: null, text: 'Start.', autoApprove: true },
-          ['session:create'],
+          ['session:create', 'session:auto-approve:configure'],
         ),
         context(),
       ),
     ).resolves.toEqual({ status: 409, body: { error: 'auto_approve_unavailable' } });
+  });
+
+  it('requires a separate grant to enable auto-approve on creation', async () => {
+    const bridge = service();
+    const options = await bridge.handle(
+      envelope('session.create_options', {}, ['session:metadata:read']),
+      context(),
+    );
+    const workspaceId = (options.body as { workspaces: Array<{ id: string }> }).workspaces[0]?.id;
+    const body = { workspaceId, modelId: null, text: 'Start.', autoApprove: true };
+    await expect(
+      bridge.handle(envelope('session.create', body, ['session:create']), context()),
+    ).resolves.toEqual({ status: 404, body: { error: 'not_found' } });
+    expect(adapter.creations).toEqual([]);
+
+    await expect(
+      bridge.handle(
+        envelope('session.create', { ...body, autoApprove: false }, ['session:create']),
+        context(),
+      ),
+    ).resolves.toMatchObject({ status: 200, body: { accepted: true } });
+    await expect(
+      bridge.handle(
+        envelope('session.create', body, ['session:create', 'session:auto-approve:configure']),
+        context(),
+      ),
+    ).resolves.toMatchObject({ status: 200, body: { accepted: true } });
+    expect(adapter.creations).toEqual([
+      { cwd: '/Users/frank/Secret Project', modelId: null, text: 'Start.', autoApprove: false },
+      { cwd: '/Users/frank/Secret Project', modelId: null, text: 'Start.', autoApprove: true },
+    ]);
   });
 
   it('conceals stale workspace and model selections with 404 before ACP creation', async () => {

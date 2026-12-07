@@ -23,6 +23,7 @@ export const connectorCommandSchema = z.discriminatedUnion('type', [
       allowSessionContent: z.boolean(),
       allowSessionPrompt: z.boolean(),
       allowSessionCreate: z.boolean(),
+      allowSessionAutoApprove: z.boolean().optional(),
     })
     .strict(),
   z
@@ -127,6 +128,7 @@ export const connectorEventSchema = z.discriminatedUnion('type', [
               allowSessionContent: z.boolean(),
               allowSessionPrompt: z.boolean(),
               allowSessionCreate: z.boolean(),
+              allowSessionAutoApprove: z.boolean().optional(),
             })
             .strict(),
         )

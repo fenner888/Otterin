@@ -169,12 +169,14 @@ describe('Otterin Connector platform and IPC boundary', () => {
           allowSessionContent: true,
           allowSessionPrompt: false,
           allowSessionCreate: false,
+          allowSessionAutoApprove: true,
         }),
       ),
     ).toMatchObject({
       type: 'update_device',
       allowSessionContent: true,
       allowSessionCreate: false,
+      allowSessionAutoApprove: true,
     });
     expect(
       parseConnectorCommand(
@@ -211,10 +213,14 @@ describe('Otterin Connector platform and IPC boundary', () => {
             allowSessionContent: true,
             allowSessionPrompt: false,
             allowSessionCreate: false,
+            allowSessionAutoApprove: true,
           },
         ],
       }),
-    ).toMatchObject({ type: 'devices', devices: [{ deviceName: 'Frank’s iPhone' }] });
+    ).toMatchObject({
+      type: 'devices',
+      devices: [{ deviceName: 'Frank’s iPhone', allowSessionAutoApprove: true }],
+    });
     expect(
       connectorEventSchema.parse(
         JSON.parse(
