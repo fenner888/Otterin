@@ -112,12 +112,12 @@ export function ComputerHandoffSheet({
   }, [repositories.data, workspaceName]);
 
   useEffect(() => {
-    if (hasUserChosenRepository.current || repository) return;
+    if (hasUserChosenRepository.current || repository || repositories.hasNextPage) return;
     const matches = repositoryOptions.filter((option) => option.matchesWorkspace);
     if (matches.length === 1 && matches[0]) {
       setRepository(matches[0].id);
     }
-  }, [repositoryOptions, repository]);
+  }, [repositoryOptions, repository, repositories.hasNextPage]);
 
   const filteredRepositories = useMemo(() => {
     const query = repositoryQuery.trim().toLowerCase();

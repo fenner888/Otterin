@@ -222,7 +222,8 @@ describe('Local handoff preview', () => {
         has_next_page: false,
       });
 
-    const { screen } = await setup();
+    const { screen } = renderSheet('otterin');
+    await screen.findByText('Choose a repository');
     fireEvent.press(screen.getByRole('button', { name: 'Repository' }));
     expect(screen.getByRole('header', { name: 'Choose repository' })).toBeTruthy();
     expect(screen.getByText('Matches workspace')).toBeTruthy();
@@ -236,6 +237,8 @@ describe('Local handoff preview', () => {
 
     fireEvent.press(screen.getByText('mark/edge-board'));
     expect(screen.getByRole('header', { name: 'Hand off to Cloud' })).toBeTruthy();
+    fireEvent.changeText(screen.getByLabelText('Branch'), '  feature/handoff ');
+    fireEvent.changeText(screen.getByLabelText('Handoff summary'), 'Continue tests.');
     expect(
       screen.getByText(
         'Continue this task from Otterin.\nLocal workspace: otterin\nRepository: mark/edge-board\nBranch: feature/handoff\n\nContinue tests.',
