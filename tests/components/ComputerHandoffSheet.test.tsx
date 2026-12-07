@@ -103,4 +103,28 @@ describe('Local handoff preview', () => {
     );
     await waitFor(() => expect(mockPush).toHaveBeenCalledTimes(1));
   });
+
+  it('excludes ended or expired sessions but keeps sessions suspended for inactivity', async () => {
+    jest.mocked(listCloudSessions).mockResolvedValue({
+      items: [
+        { ...session, session_id: 'ended', status: 'exit', title: 'Ended task' },
+        { ...session, session_id: 'expired', status: 'expired', title: 'Expired task' },
+        {
+          ...session,
+          session_id: 'contract',
+          status: 'suspended',
+          status_detail: 'contract_expired',
+          title: 'Expired contract task',
+        },
+        { ...session, status: 'suspended', status_detail: 'inactivity' },
+      ],
+      has_next_page: false,
+    });
+    const { screen } = setup();
+    fireEvent.press(screen.getByText('Existing Bot session'));
+    await screen.findByText('Frankie task');
+    expect(screen.queryByText('Ended task')).toBeNull();
+    expect(screen.queryByText('Expired task')).toBeNull();
+    expect(screen.queryByText('Expired contract task')).toBeNull();
+  });
 });

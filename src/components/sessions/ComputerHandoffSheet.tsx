@@ -9,6 +9,9 @@ import { PrivacyShield } from '@components/PrivacyShield';
 import { buildCloudHandoff } from '@lib/cloudHandoff';
 import { useTheme } from '@theme/index';
 
+const closedStatuses = new Set(['exit', 'error', 'terminated', 'expired']);
+const expiredStatusDetails = new Set(['expired', 'contract_expired']);
+
 export function ComputerHandoffSheet({
   workspaceName,
   onClose,
@@ -43,6 +46,12 @@ export function ComputerHandoffSheet({
   const bots = new Map(
     (sessions.data?.pages ?? []).flatMap((page) =>
       page.items.flatMap((session) => {
+        if (
+          closedStatuses.has(session.status) ||
+          (session.status_detail && expiredStatusDetails.has(session.status_detail))
+        ) {
+          return [];
+        }
         const bot = cloudBotId(session);
         return bot ? [[session.session_id, { session, bot }] as const] : [];
       }),
