@@ -21,6 +21,30 @@ private struct ConnectorDevice: Decodable, Identifiable {
     var id: String { deviceId }
 }
 
+private struct MailboxWorkspace: Decodable, Identifiable {
+    let id: String
+    let name: String
+}
+
+private struct MailboxGrant: Decodable, Identifiable {
+    let botId: String
+    let userId: String
+    let cloudSessionId: String
+    let workspaceId: String
+    let expiresAt: Double
+    let status: Bool
+    let start: Bool
+    var id: String { userId }
+}
+
+private struct ConnectorMailbox: Decodable {
+    let configured: Bool
+    let phoneManagement: Bool
+    let tag: String
+    let workspaces: [MailboxWorkspace]
+    let grants: [MailboxGrant]
+}
+
 private struct ConnectorEvent: Decodable {
     let version: Int
     let type: String
@@ -37,6 +61,8 @@ private struct ConnectorEvent: Decodable {
     let phase: String?
     let status: Int?
     let devices: [ConnectorDevice]?
+    let mailbox: ConnectorMailbox?
+    let action: String?
 }
 
 private enum ConnectorStatus: Equatable {
@@ -84,6 +110,8 @@ private final class ConnectorModel: ObservableObject {
     @Published var launchAtLogin = false
     @Published var pairingDiagnostic: String?
     @Published var devices: [ConnectorDevice] = []
+    @Published var mailbox: ConnectorMailbox?
+    @Published var mailboxNotice: String?
     @Published var showingUninstallConfirmation = false
     @Published var availableUpdate: ConnectorRelease?
     @Published var isCheckingUpdate = false
@@ -294,6 +322,14 @@ private final class ConnectorModel: ObservableObject {
         }
     }
 
+    func mailboxCommand(_ type: String, _ fields: [String: Any] = [:]) {
+        mailboxNotice = nil
+        var command = fields
+        command["version"] = ipcVersion
+        command["type"] = type
+        send(command)
+    }
+
     func setLaunchAtLogin(_ enabled: Bool) {
         do {
             if enabled {
@@ -473,7 +509,18 @@ private final class ConnectorModel: ObservableObject {
                 if $0.pairedAt != $1.pairedAt { return $0.pairedAt > $1.pairedAt }
                 return $0.deviceId > $1.deviceId
             }
+        case "mailbox":
+            mailbox = event.mailbox
+            mailboxNotice = nil
+        case "mailbox_audit":
+            if event.action == "poll_failed" || event.action == "reply_failed" {
+                mailboxNotice = "Check the mailbox token, organization, and Devin permissions."
+            }
         case "error":
+            if event.code == "mailbox_failed" {
+                mailboxNotice = "Could not update the Bot mailbox. Check the fields and try again."
+                return
+            }
             if event.code == "pairing_expired" {
                 clearPairingCode()
                 pendingPairingId = nil
@@ -579,6 +626,88 @@ private struct StatusRow: View {
             }
             Spacer()
         }
+    }
+}
+
+private struct MailboxView: View {
+    @ObservedObject var model: ConnectorModel
+    @State private var pat = ""
+    @State private var orgId = ""
+    @State private var phoneManagement = false
+    @State private var botId = ""
+    @State private var userId = ""
+    @State private var cloudSessionId = ""
+    @State private var workspaceId = ""
+    @State private var days = 1
+    @State private var status = true
+    @State private var start = false
+    @State private var disconnecting = false
+
+    var body: some View {
+        GroupBox("Bot mailbox") {
+            VStack(alignment: .leading, spacing: 8) {
+                Button("Refresh mailbox and workspaces") { model.mailboxCommand("mailbox_list") }
+                if let mailbox = model.mailbox {
+                    Text(mailbox.configured ? "Enabled" : "Off")
+                    TextField("Devin organization ID", text: $orgId)
+                    SecureField("Devin personal access token", text: $pat)
+                    Toggle("Allow paired iPhones to manage grants", isOn: $phoneManagement)
+                    Button("Save mailbox configuration") {
+                        model.mailboxCommand("mailbox_configure", ["credentials": [
+                            "orgId": orgId, "pat": pat, "phoneManagement": phoneManagement
+                        ]])
+                        pat = ""
+                    }
+                    .disabled(pat.isEmpty || orgId.isEmpty)
+                    if mailbox.configured {
+                        Button("Disconnect mailbox", role: .destructive) { disconnecting = true }
+                            .confirmationDialog("Disconnect mailbox and clear all grants?", isPresented: $disconnecting) {
+                                Button("Disconnect", role: .destructive) { model.mailboxCommand("mailbox_disconnect") }
+                            }
+                        Text("Mailbox tag: \(mailbox.tag)").textSelection(.enabled)
+                        ForEach(mailbox.grants) { grant in
+                            VStack(alignment: .leading) {
+                                Text(grant.botId).font(.headline)
+                                Text("\(grant.userId) · \(grant.cloudSessionId)").textSelection(.enabled)
+                                Text(mailbox.workspaces.first { $0.id == grant.workspaceId }?.name ?? "Workspace unavailable")
+                                Text(grant.workspaceId).font(.caption).textSelection(.enabled)
+                                Text([grant.status ? "Read status" : nil, grant.start ? "Request starts" : nil].compactMap { $0 }.joined(separator: ", "))
+                                Text(Date(timeIntervalSince1970: grant.expiresAt / 1_000), style: .date)
+                                Button("Revoke grant", role: .destructive) {
+                                    model.mailboxCommand("mailbox_revoke", ["userId": grant.userId])
+                                }
+                            }
+                        }
+                        Divider()
+                        TextField("Bot ID", text: $botId)
+                        TextField("Devin creator user ID", text: $userId)
+                        TextField("Cloud session ID", text: $cloudSessionId)
+                        Picker("Workspace", selection: $workspaceId) {
+                            Text("Choose a workspace").tag("")
+                            ForEach(mailbox.workspaces) { workspace in
+                                Text("\(workspace.name) · \(workspace.id.suffix(8))").tag(workspace.id)
+                            }
+                        }
+                        if !workspaceId.isEmpty { Text(workspaceId).font(.caption).textSelection(.enabled) }
+                        Toggle("Read workspace status", isOn: $status)
+                        Toggle("Request starts (iPhone approval required)", isOn: $start)
+                        Stepper("Expires in \(days) day(s)", value: $days, in: 1...30)
+                        Button("Save grant") {
+                            model.mailboxCommand("mailbox_grant", ["grant": [
+                                "botId": botId, "userId": userId, "cloudSessionId": cloudSessionId,
+                                "workspaceId": workspaceId, "status": status, "start": start,
+                                "expiresAt": Int64(Date().timeIntervalSince1970 * 1_000) + Int64(days) * 86_400_000
+                            ]])
+                        }
+                        .disabled(botId.isEmpty || userId.isEmpty || cloudSessionId.isEmpty || workspaceId.isEmpty || (!status && !start))
+                    }
+                }
+                if let notice = model.mailboxNotice { Text(notice).foregroundStyle(.secondary) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(6)
+        }
+        .onChange(of: model.mailbox?.phoneManagement) { value in phoneManagement = value ?? false }
     }
 }
 
@@ -807,6 +936,8 @@ private struct ConnectorView: View {
                         .padding(6)
                     }
                 }
+
+                MailboxView(model: model)
 
                 Toggle("Open Otterin Connector when I log in", isOn: Binding(
                     get: { model.launchAtLogin },

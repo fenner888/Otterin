@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { mailboxPhoneCommandSchema } from './bot-mailbox-schema';
+
 export const BRIDGE_PROTOCOL_VERSION = 2 as const;
 
 export const transportSecuritySchema = z.enum(['tailscale_wireguard', 'pinned_tls']);
@@ -41,6 +43,7 @@ export const bridgeMethodSchema = z.enum([
   'bridge.platform',
   'bridge.version',
   'device.revoke',
+  'bot.mailbox',
   'session.list',
   'session.load',
   'session.activity',
@@ -248,6 +251,7 @@ export const bodySchemas = {
   'bridge.platform': bridgePlatformBodySchema,
   'bridge.version': bridgeVersionBodySchema,
   'device.revoke': deviceRevokeBodySchema,
+  'bot.mailbox': mailboxPhoneCommandSchema,
   'session.list': sessionListBodySchema,
   'session.load': sessionLoadBodySchema,
   'session.activity': sessionActivityBodySchema,
@@ -267,6 +271,7 @@ export const permissionByMethod = {
   'bridge.platform': 'bridge:health',
   'bridge.version': 'bridge:health',
   'device.revoke': 'bridge:health',
+  'bot.mailbox': 'session:create',
   'session.list': 'session:metadata:read',
   'session.load': 'session:content:read',
   'session.activity': 'session:content:read',
@@ -307,6 +312,7 @@ export type BridgeBodyByMethod = {
   'bridge.platform': BridgePlatformBody;
   'bridge.version': BridgeVersionBody;
   'device.revoke': DeviceRevokeBody;
+  'bot.mailbox': z.infer<typeof mailboxPhoneCommandSchema>;
   'session.list': SessionListBody;
   'session.load': SessionLoadBody;
   'session.activity': SessionActivityBody;

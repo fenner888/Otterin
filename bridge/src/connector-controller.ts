@@ -2,6 +2,7 @@ import { networkInterfaces } from 'node:os';
 import type { Readable, Writable } from 'node:stream';
 
 import { pairingOfferSchema } from './pairing';
+import { mailboxPublicStateSchema } from './bot-mailbox-schema';
 import {
   CONNECTOR_IPC_VERSION,
   MAXIMUM_CONNECTOR_IPC_LINE_BYTES,
@@ -99,6 +100,9 @@ export class ConnectorController {
     };
     const dependencies = createProductionRunnerDependencies(qrRenderer, this.platform.id);
     dependencies.secretStore = this.platform.createSecretStore();
+    dependencies.onMailboxAudit = (action) => this.write({
+      version: CONNECTOR_IPC_VERSION, type: 'mailbox_audit', action, at: Date.now(),
+    });
     dependencies.onPairingDiagnostic = ({ route, phase, status }) => {
       this.write({
         version: CONNECTOR_IPC_VERSION,
@@ -266,6 +270,26 @@ export class ConnectorController {
           const revoked = await runner.revokeDevice(command.deviceId);
           if (!revoked) throw new Error('Paired device revocation was rejected');
           this.writeDevices();
+          return;
+        }
+        if (command.type === 'mailbox_list' || command.type === 'mailbox_disconnect' ||
+            command.type === 'mailbox_configure' || command.type === 'mailbox_grant' ||
+            command.type === 'mailbox_revoke') {
+          try {
+            const mailbox = runner.botMailbox();
+            if (!mailbox) throw new Error('Mailbox unavailable');
+            if (command.type === 'mailbox_disconnect') await mailbox.disconnect();
+            if (command.type === 'mailbox_configure') await mailbox.configure(command.credentials);
+            if (command.type === 'mailbox_grant') await mailbox.grant(command.grant);
+            if (command.type === 'mailbox_revoke') await mailbox.revoke(command.userId);
+            this.write({
+              version: CONNECTOR_IPC_VERSION,
+              type: 'mailbox',
+              mailbox: mailboxPublicStateSchema.parse(await mailbox.publicView()),
+            });
+          } catch {
+            this.write({ version: CONNECTOR_IPC_VERSION, type: 'error', code: 'mailbox_failed' });
+          }
           return;
         }
         const approved = await runner.approve(command.pairingId, {
