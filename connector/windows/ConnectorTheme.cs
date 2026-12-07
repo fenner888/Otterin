@@ -47,8 +47,10 @@ internal static class ConnectorTheme
         button.FlatStyle = FlatStyle.Flat;
         button.FlatAppearance.BorderSize = 1;
         button.FlatAppearance.BorderColor = primary ? Accent : Border;
-        button.FlatAppearance.MouseOverBackColor = HighContrast ? SystemColors.Highlight : Color.FromArgb(48, 48, 48);
-        button.FlatAppearance.MouseDownBackColor = HighContrast ? SystemColors.Highlight : Color.FromArgb(55, 55, 55);
+        button.FlatAppearance.MouseOverBackColor = HighContrast ? SystemColors.Highlight
+            : primary ? Color.FromArgb(92, 154, 255) : Color.FromArgb(48, 48, 48);
+        button.FlatAppearance.MouseDownBackColor = HighContrast ? SystemColors.Highlight
+            : primary ? Color.FromArgb(51, 110, 230) : Color.FromArgb(55, 55, 55);
         button.UseVisualStyleBackColor = HighContrast;
         button.BackColor = primary ? Accent : Surface;
         // Dark text on the brand fill meets normal-text contrast, unlike white.
