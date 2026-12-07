@@ -1,4 +1,4 @@
-export function safeDisplayText(input: string, maximumLength = 80): string {
+export function safeDisplayText(input: string, maximumLength = 80, fallback = 'Unnamed iPhone'): string {
   const characters = [...input].map((character) => {
     const codePoint = character.codePointAt(0) ?? 0;
     const unsafe =
@@ -11,5 +11,5 @@ export function safeDisplayText(input: string, maximumLength = 80): string {
     return unsafe ? ' ' : character;
   });
   const collapsed = characters.join('').replace(/\s+/g, ' ').trim();
-  return [...collapsed].slice(0, maximumLength).join('') || 'Unnamed iPhone';
+  return [...collapsed].slice(0, maximumLength).join('') || fallback;
 }

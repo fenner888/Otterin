@@ -276,7 +276,7 @@ export class ConnectorController {
         }
         if (command.type === 'mailbox_list' || command.type === 'mailbox_disconnect' ||
             command.type === 'mailbox_configure' || command.type === 'mailbox_grant' ||
-            command.type === 'mailbox_revoke') {
+            command.type === 'mailbox_revoke' || command.type === 'mailbox_access') {
           try {
             const mailbox = runner.botMailbox();
             if (!mailbox) throw new Error('Mailbox unavailable');
@@ -284,6 +284,10 @@ export class ConnectorController {
             if (command.type === 'mailbox_configure') await mailbox.configure(command.credentials);
             if (command.type === 'mailbox_grant') await mailbox.grant(command.grant);
             if (command.type === 'mailbox_revoke') await mailbox.revoke(command.userId);
+            if (command.type === 'mailbox_access') await mailbox.accessCommand(command.command);
+            if (command.type === 'mailbox_list' || command.type === 'mailbox_configure') {
+              await mailbox.refresh();
+            }
             this.write({
               version: CONNECTOR_IPC_VERSION,
               type: 'mailbox',

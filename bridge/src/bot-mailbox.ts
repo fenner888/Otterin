@@ -5,9 +5,15 @@ import { z } from 'zod';
 import {
   botGrantInputSchema,
   mailboxCredentialsSchema,
+  mailboxAccessReplySchema,
+  mailboxHelloSchema,
   mailboxWorkspaceSchema,
+  maximumBotAccessRequests,
   maximumBotGrants,
   type BotGrantInput,
+  type MailboxAccessCommand,
+  type MailboxAccessRequest,
+  type MailboxAccessReply,
   type MailboxAudit,
   type MailboxPhoneCommand,
   type MailboxPhoneState,
@@ -28,6 +34,8 @@ const cloudId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 const cloudSession = z.object({
   session_id: cloudId,
   user_id: cloudId.nullish(),
+  title: z.string().nullish(),
+  is_archived: z.boolean().optional(),
   org_id: cloudId.nullish(),
   tags: z.array(z.string()).max(100),
 });
@@ -83,6 +91,31 @@ type Pending = MailboxPhoneState['pending'][number] & {
 };
 type RefusalReason = z.infer<typeof mailboxRefusalSchema>['reason'];
 type RetiredRoute = NonNullable<MailboxState['retiredRoutes']>[number];
+function knownSession(state: MailboxState, sessionId: string, now: number) {
+  return state.grants.some((grant) =>
+    grant.expiresAt + freshnessMs > now && grant.cloudSessionId === sessionId,
+  ) || state.retiredRoutes?.some((route) =>
+    route.until > now && route.cloudSessionId === sessionId,
+  );
+}
+
+function pendingAccess(state: MailboxState, now: number) {
+  return (state.accessRequests ?? []).filter(({ outcome, expiresAt }) =>
+    outcome === 'pending' && expiresAt > now,
+  );
+}
+
+function withGrant(state: MailboxState, grant: BotGrantInput, now: number) {
+  const other = state.grants.filter((entry) => entry.expiresAt > now && entry.userId !== grant.userId);
+  if (other.length >= maximumBotGrants || other.some((entry) =>
+    entry.botId === grant.botId || entry.cloudSessionId === grant.cloudSessionId,
+  )) return;
+  return {
+    ...state,
+    grants: [...other, { ...grant, grantedAt: now, revision: randomUUID() }],
+    retiredRoutes: retainRoutes(state, state.grants.filter((entry) => !other.includes(entry)), now),
+  };
+}
 
 function retainRoutes(state: MailboxState, removed: MailboxState['grants'], now: number) {
   const routes = new Map<string, RetiredRoute>();
@@ -141,6 +174,7 @@ export class BotMailbox {
   private readonly cursors = new Map<string, string>();
   private readonly lifetime = new AbortController();
   private pollController: AbortController | undefined;
+  private polling: Promise<void> | undefined;
   private timer: ReturnType<typeof setInterval> | undefined;
   private changes = 0;
   private configurationRevision = 0;
@@ -213,7 +247,7 @@ export class BotMailbox {
           credentials,
           ...(state.credentials?.orgId === credentials.orgId
             ? {}
-            : { grants: [], retiredRoutes: [], processed: [], refused: [] }),
+            : { grants: [], retiredRoutes: [], processed: [], refused: [], accessRequests: [] }),
         })))
       )
         throw new Error('Mailbox stopped');
@@ -250,12 +284,15 @@ export class BotMailbox {
   }
 
   async publicView() {
-    const { credentials, grants } = this.registry.mailboxState();
+    const state = this.registry.mailboxState();
+    const { credentials, grants } = state;
     const options = credentials ? await this.workspaceOptions() : [];
     return {
       configured: Boolean(credentials),
       phoneManagement: Boolean(credentials?.phoneManagement),
       tag: this.tag,
+      accessRequests: pendingAccess(state, this.now())
+        .map(({ id, name, nameFromBot, expiresAt }) => ({ id, name, nameFromBot, expiresAt })),
       grants: grants.map(
         ({ botId, userId, cloudSessionId, workspaceId, status, start, expiresAt }) => ({
           botId,
@@ -288,23 +325,7 @@ export class BotMailbox {
           (deviceId && (!state.credentials.phoneManagement || !this.canApprove(deviceId)))
         )
           return;
-        const now = this.now();
-        const other = state.grants.filter(
-          (entry) => entry.expiresAt > now && entry.userId !== grant.userId,
-        );
-        if (
-          other.length >= maximumBotGrants ||
-          other.some(
-            (entry) => entry.botId === grant.botId || entry.cloudSessionId === grant.cloudSessionId,
-          )
-        )
-          return;
-        const removed = state.grants.filter((entry) => !other.includes(entry));
-        return {
-          ...state,
-          grants: [...other, { ...grant, grantedAt, revision: randomUUID() }],
-          retiredRoutes: retainRoutes(state, removed, now),
-        };
+        return withGrant(state, grant, this.now());
       });
       if (!saved) throw new Error('Could not save grant');
       this.cursors.clear();
@@ -345,10 +366,78 @@ export class BotMailbox {
     if (command.action === 'revoke') await this.revoke(command.userId, deviceId);
     if (command.action === 'decide')
       await this.decide(command.requestId, command.approve, deviceId);
+    if (command.action === 'allow_access' || command.action === 'dismiss_access' ||
+      command.action === 'allow_all_access')
+      await this.accessCommand(command, deviceId);
+    if (command.action === 'list') await this.refresh();
     return this.view();
   }
 
-  async poll(): Promise<void> {
+  async accessCommand(command: MailboxAccessCommand, deviceId?: string): Promise<void> {
+    await this.polling?.catch(() => {});
+    const revision = this.configurationRevision;
+    const ids = new Set(command.action === 'allow_all_access' ? command.requestIds : [command.requestId]);
+    const outcome = command.action === 'dismiss_access' ? 'dismissed' : 'granted';
+    const scope = command.action === 'dismiss_access' ? undefined : command.scope;
+    let decided: MailboxAccessRequest[] = [];
+    if (this.changes) throw new Error('Mailbox is updating');
+    ++this.changes;
+    try {
+      if (scope && !(await this.workspaceOptions()).some(({ id }) => id === scope.workspaceId)) {
+        throw new Error('Unknown workspace');
+      }
+      const saved = await this.updateState((state) => {
+        if (revision !== this.configurationRevision || !state.credentials ||
+          (deviceId && (!state.credentials.phoneManagement || !this.canApprove(deviceId)))) return;
+        const now = this.now();
+        const requests = pendingAccess(state, now).filter(({ id }) => ids.has(id));
+        if (requests.length !== ids.size) return;
+        let next = state;
+        if (scope) {
+          if (new Set(requests.map(({ userId }) => userId)).size !== requests.length) return;
+          const { durationDays, ...grantScope } = scope;
+          for (const { botId, cloudSessionId, userId } of requests) {
+            const grant = withGrant(next, {
+              ...grantScope, botId, cloudSessionId, userId, expiresAt: now + durationDays * dayMs,
+            }, now);
+            if (!grant) return;
+            next = grant;
+          }
+        }
+        decided = requests;
+        return {
+          ...next, accessRequests: (state.accessRequests ?? []).map((request) =>
+            ids.has(request.id) ? { ...request, outcome } : request),
+        };
+      });
+      if (!saved) throw new Error('Could not decide access request');
+      if (scope) this.cursors.clear();
+    } finally {
+      --this.changes;
+    }
+    await Promise.all(decided.map(({ cloudSessionId }) => {
+      if (scope) this.audit('grant_saved');
+      return this.replyAccess(cloudSessionId, revision, outcome === 'granted'
+        ? { result: 'granted' } : { result: 'refused', reason: 'dismissed' });
+    }));
+  }
+
+  async refresh(): Promise<void> {
+    try {
+      if (this.pollController?.signal.aborted) await this.polling?.catch(() => {});
+      await this.poll();
+    } catch {
+      if (!this.lifetime.signal.aborted) this.audit('poll_failed');
+    }
+  }
+
+  poll(): Promise<void> {
+    if (this.polling) return this.polling;
+    this.polling = this.pollOnce().finally(() => { this.polling = undefined; });
+    return this.polling;
+  }
+
+  private async pollOnce(): Promise<void> {
     const { credentials, grants, retiredRoutes } = this.registry.mailboxState();
     const now = this.now();
     const routes = new Set([
@@ -359,7 +448,6 @@ export class BotMailbox {
     ]);
     if (
       !credentials ||
-      (!routes.size && !this.pending.size) ||
       this.changes ||
       this.lifetime.signal.aborted ||
       this.pollController
@@ -370,60 +458,89 @@ export class BotMailbox {
     const revision = this.configurationRevision;
     try {
       await this.refuseInvalidPending(revision);
-      if (!routes.size || controller.signal.aborted) return;
-      const params = new URLSearchParams({ first: '25', tags: this.tag });
-      for (const id of routes) params.append('session_ids', id);
-      let sessionCursor: string | undefined;
-      for (let page = 0; page < 4 && !controller.signal.aborted; page++) {
-        if (sessionCursor) params.set('after', sessionCursor);
-        const sessions = sessionPage.parse(
-          await this.request(credentials, `?${params}`, controller.signal),
-        );
-        for (const session of sessions.items) {
-          if (
-            session.org_id !== credentials.orgId ||
-            !session.tags.includes(this.tag) ||
-            !session.user_id
-          )
-            continue;
-          const id = normalizeCloudSessionId(session.session_id);
-          if (!routes.has(id)) continue;
-          const path = this.sessionPath(id);
-          let cursor = this.cursors.get(id);
-          for (
-            let messageIndex = 0;
-            messageIndex < 4 && !controller.signal.aborted;
-            messageIndex++
-          ) {
-            const query = new URLSearchParams({ first: '25' });
-            if (cursor) query.set('after', cursor);
-            const messages = messagePage.parse(
-              await this.request(credentials, `${path}?${query}`, controller.signal),
-            );
-            for (const message of messages.items) {
-              await this.handleMessage(id, session.user_id, message, revision, controller.signal);
-            }
-            if (!messages.end_cursor || messages.end_cursor === cursor) break;
-            cursor = messages.end_cursor;
-            if (
-              !controller.signal.aborted &&
-              !this.changes && revision === this.configurationRevision
-            ) {
-              this.cursors.set(id, cursor);
-            }
-            if (!messages.has_next_page) break;
-          }
-        }
-        if (
-          !sessions.has_next_page ||
-          !sessions.end_cursor ||
-          sessions.end_cursor === sessionCursor
-        )
-          break;
-        sessionCursor = sessions.end_cursor;
+      if (controller.signal.aborted) return;
+      if (routes.size) {
+        const params = new URLSearchParams({ first: '25', tags: this.tag });
+        for (const id of routes) params.append('session_ids', id);
+        await this.scan(credentials, params, revision, controller.signal,
+          (id) => routes.has(id), false);
       }
+      const params = new URLSearchParams({
+        first: '25',
+        tags: this.tag,
+        is_archived: 'false',
+        updated_after: String(Math.floor((now - freshnessMs) / 1000)),
+      });
+      const state = this.registry.mailboxState();
+      await this.scan(credentials, params, revision, controller.signal, (id, session) =>
+        !session.is_archived && !knownSession(state, id, now) &&
+        !state.accessRequests?.some((request) => request.expiresAt > now &&
+          request.cloudSessionId === id && request.userId === session.user_id), true);
     } finally {
       this.pollController = undefined;
+    }
+  }
+
+  private async scan(
+    credentials: NonNullable<MailboxState['credentials']>,
+    params: URLSearchParams,
+    revision: number,
+    signal: AbortSignal,
+    include: (id: string, session: z.infer<typeof cloudSession> & { user_id: string }) => boolean,
+    discovery: boolean,
+  ): Promise<void> {
+    let sessionCursor: string | undefined;
+    for (let page = 0; page < (discovery ? 1 : 4) && !signal.aborted; page++) {
+      if (sessionCursor) params.set('after', sessionCursor);
+      const sessions = sessionPage.parse(
+        await this.request(credentials, `?${params}`, signal),
+      );
+      for (const session of sessions.items) {
+        if (
+          session.org_id !== credentials.orgId ||
+          !session.tags.includes(this.tag) ||
+          !session.user_id
+        )
+          continue;
+        const id = normalizeCloudSessionId(session.session_id);
+        if (!include(id, { ...session, user_id: session.user_id })) continue;
+        const path = this.sessionPath(id);
+        let cursor = discovery ? undefined : this.cursors.get(id);
+        for (
+          let messageIndex = 0;
+          messageIndex < 4 && !signal.aborted;
+          messageIndex++
+        ) {
+          const query = new URLSearchParams({ first: '25' });
+          if (cursor) query.set('after', cursor);
+          const messages = messagePage.parse(
+            await this.request(credentials, `${path}?${query}`, signal),
+          );
+          for (const message of messages.items) {
+            if (discovery) {
+              await this.handleHello(id, session.user_id, session.title, message, revision, signal);
+            } else {
+              await this.handleMessage(id, session.user_id, message, revision, signal);
+            }
+          }
+          if (!messages.end_cursor || messages.end_cursor === cursor) break;
+          cursor = messages.end_cursor;
+          if (
+            !discovery && !signal.aborted &&
+            !this.changes && revision === this.configurationRevision
+          ) {
+            this.cursors.set(id, cursor);
+          }
+          if (!messages.has_next_page) break;
+        }
+      }
+      if (
+        !sessions.has_next_page ||
+        !sessions.end_cursor ||
+        sessions.end_cursor === sessionCursor
+      )
+        break;
+      sessionCursor = sessions.end_cursor;
     }
   }
 
@@ -547,6 +664,54 @@ export class BotMailbox {
           : 'Otterin status: no active sessions in the granted workspace.',
     );
     this.audit('status_returned');
+  }
+
+  private async handleHello(
+    sessionId: string,
+    userId: string,
+    title: string | null | undefined,
+    message: z.infer<typeof cloudMessage>,
+    revision: number,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const createdAt = timestamp(message.created_at);
+    const expiresAt = createdAt + freshnessMs;
+    if (signal.aborted || this.changes || revision !== this.configurationRevision ||
+      message.source !== 'devin' || !message.message.startsWith(marker) ||
+      message.message.length > 1024 || expiresAt <= this.now() || createdAt > this.now() ||
+      !botGrantInputSchema.shape.cloudSessionId.safeParse(sessionId).success) return;
+    let raw: unknown;
+    try {
+      raw = JSON.parse(message.message.slice(marker.length));
+    } catch {
+      return;
+    }
+    const parsed = mailboxHelloSchema.safeParse(raw);
+    if (!parsed.success) return;
+    const { botId, name } = parsed.data;
+    const claimedName = safeDisplayText(name ?? '', 80, '');
+    const id = createHash('sha256').update(JSON.stringify([sessionId, userId, message.event_id])).digest('hex');
+    const recorded = await this.updateState((state) => {
+      const now = this.now();
+      if (signal.aborted || this.changes || revision !== this.configurationRevision ||
+        expiresAt <= now || knownSession(state, sessionId, now)) return;
+      const live = (state.accessRequests ?? []).filter((entry) => entry.expiresAt > now);
+      if (live.length >= 100 || pendingAccess(state, now).length >= maximumBotAccessRequests ||
+        live.some((request) => request.cloudSessionId === sessionId && request.userId === userId)) return;
+      return {
+        ...state, accessRequests: [...live, {
+          id, botId, userId, cloudSessionId: sessionId, expiresAt, outcome: 'pending',
+          name: claimedName || safeDisplayText(title ?? '', 80, 'Bot'),
+          nameFromBot: Boolean(claimedName),
+        }],
+      };
+    });
+    if (recorded) await this.replyAccess(sessionId, revision, { result: 'pending' });
+  }
+
+  private replyAccess(sessionId: string, revision: number, result: MailboxAccessReply) {
+    const reply = mailboxAccessReplySchema.parse(result);
+    return this.reply(sessionId, revision, marker + JSON.stringify(reply), { committedRefusal: true });
   }
 
   private async decide(id: string, approve: boolean, deviceId: string): Promise<void> {
