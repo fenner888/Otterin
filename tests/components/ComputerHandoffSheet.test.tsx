@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native';
 import React from 'react';
 import { AppState, Modal, type AppStateStatus } from 'react-native';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { listCloudSessions, sendCloudHandoff } from '@api/cloudSessions';
 import { useCloudAccess } from '@auth/cloudAccess';
@@ -11,6 +12,7 @@ import { buildCloudHandoff } from '@lib/cloudHandoff';
 const mockPush = jest.fn();
 jest.mock('expo-router', () => ({ useRouter: () => ({ push: mockPush }) }));
 jest.mock('react-native-safe-area-context', () => ({
+  SafeAreaProvider: ({ children }: { children: React.ReactNode }) => children,
   SafeAreaView: ({ children }: { children: React.ReactNode }) => children,
 }));
 jest.mock('@theme/index', () => ({
@@ -110,6 +112,13 @@ describe('Local handoff preview', () => {
     expect(modal.getByLabelText('App content hidden')).toBeTruthy();
     act(() => onAppStateChange?.('active'));
     expect(modal.queryByLabelText('App content hidden')).toBeNull();
+  });
+
+  it('measures safe-area insets inside the modal', () => {
+    const { screen } = setup();
+    const modal = within(screen.UNSAFE_getByType(Modal));
+    const safeArea = within(modal.UNSAFE_getByType(SafeAreaProvider));
+    expect(safeArea.getByRole('header', { name: 'Hand off to Cloud' })).toBeTruthy();
   });
 
   it('waits for confirmation and sends only the preview to a new Cloud session', async () => {
