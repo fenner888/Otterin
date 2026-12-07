@@ -262,7 +262,7 @@ export async function postPinnedBridgeJson(
   if (!nativeModule.postPinnedJson) {
     throw new Error('Secure local transport requires a current Otterin iOS build');
   }
-  const parsedInput = z.record(z.unknown()).parse(input);
+  const parsedInput = z.record(z.string(), z.unknown()).parse(input);
   const serialized = JSON.stringify(parsedInput);
   if (serialized.length > 256 * 1024) {
     throw new Error('Bridge request exceeds the secure transport limit');
@@ -281,7 +281,7 @@ export async function postPinnedBridgeJson(
   } catch {
     throw new Error('Bridge response was not valid JSON');
   }
-  return { status: result.status, body: z.record(z.unknown()).parse(body) };
+  return { status: result.status, body: z.record(z.string(), z.unknown()).parse(body) };
 }
 
 export async function postTailnetBridgeJson(
@@ -291,7 +291,7 @@ export async function postTailnetBridgeJson(
 ): Promise<PinnedBridgeResponse> {
   const origin = tailnetEndpointSchema.parse(endpoint);
   const parsedPath = bridgePathSchema.parse(path);
-  const parsedInput = z.record(z.unknown()).parse(input);
+  const parsedInput = z.record(z.string(), z.unknown()).parse(input);
   const serialized = JSON.stringify(parsedInput);
   if (new TextEncoder().encode(serialized).length > 256 * 1024) {
     throw new Error('Bridge request exceeds the secure transport limit');
@@ -333,7 +333,7 @@ export async function postTailnetBridgeJson(
     const body: unknown = JSON.parse(text);
     return {
       status: nativePinnedResponseSchema.shape.status.parse(response.status),
-      body: z.record(z.unknown()).parse(body),
+      body: z.record(z.string(), z.unknown()).parse(body),
     };
   } finally {
     clearTimeout(timer);

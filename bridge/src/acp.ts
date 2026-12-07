@@ -95,7 +95,7 @@ const jsonRpcMessageSchema = z
 const initializeResultSchema = z
   .object({
     protocolVersion: z.literal(ACP_PROTOCOL_VERSION),
-    agentCapabilities: z.record(z.unknown()),
+    agentCapabilities: z.record(z.string(), z.unknown()),
     agentInfo: z
       .object({
         name: z.string().max(160).optional(),
@@ -117,7 +117,7 @@ const acpSessionInfoSchema = z
     additionalDirectories: z.array(absolutePathSchema).max(64).optional(),
     title: z.string().max(10_000).optional(),
     updatedAt: z.string().datetime({ offset: true }).optional(),
-    _meta: z.record(z.unknown()).optional(),
+    _meta: z.record(z.string(), z.unknown()).optional(),
   })
   .passthrough();
 
@@ -155,7 +155,7 @@ const loadSessionResultSchema = z.union([
     .object({
       modes: z.unknown().nullable().optional(),
       configOptions: z.array(z.unknown()).max(1_000).nullable().optional(),
-      _meta: z.record(z.unknown()).nullable().optional(),
+      _meta: z.record(z.string(), z.unknown()).nullable().optional(),
     })
     .passthrough(),
 ]);
@@ -165,7 +165,7 @@ const newSessionResultSchema = z
     sessionId: sessionIdSchema,
     modes: z.unknown().nullable().optional(),
     configOptions: z.array(z.unknown()).max(1_000).nullable().optional(),
-    _meta: z.record(z.unknown()).nullable().optional(),
+    _meta: z.record(z.string(), z.unknown()).nullable().optional(),
   })
   .passthrough();
 
@@ -192,7 +192,7 @@ const selectConfigOptionSchema = z
             value: z.string().min(1).max(160),
             name: z.string().min(1).max(160),
             description: z.string().min(1).max(500).optional(),
-            _meta: z.record(z.unknown()).optional(),
+            _meta: z.record(z.string(), z.unknown()).optional(),
           })
           .passthrough(),
       )
@@ -249,7 +249,7 @@ const sessionUpdateNotificationSchema = z
         sessionUpdate: z.string().min(1).max(128),
       })
       .passthrough(),
-    _meta: z.record(z.unknown()).nullable().optional(),
+    _meta: z.record(z.string(), z.unknown()).nullable().optional(),
   })
   .passthrough();
 
@@ -263,7 +263,7 @@ const textReplayUpdateSchema = z
         text: z.string().max(MAX_JSON_RPC_BYTES),
       })
       .passthrough(),
-    _meta: z.record(z.unknown()).nullable().optional(),
+    _meta: z.record(z.string(), z.unknown()).nullable().optional(),
   })
   .passthrough();
 
@@ -406,13 +406,13 @@ const formElicitationRequestSchema = z
     message: z.string().min(1).max(4_000),
     sessionId: sessionIdSchema,
     toolCallId: z.string().min(1).max(512).nullable().optional(),
-    _meta: z.record(z.unknown()).optional(),
+    _meta: z.record(z.string(), z.unknown()).optional(),
     requestedSchema: z
       .object({
         type: z.literal('object').optional(),
         title: z.string().min(1).max(500).nullable().optional(),
         description: z.string().min(1).max(2_000).nullable().optional(),
-        properties: z.record(elicitationPropertySchema),
+        properties: z.record(z.string(), elicitationPropertySchema),
         required: z
           .array(z.string().min(1).max(160))
           .max(MAX_ELICITATION_FIELDS)
@@ -459,7 +459,7 @@ const permissionRequestSchema = z
         title: z.string().max(500).optional(),
         kind: z.string().max(500).optional(),
         rawInput: z.unknown().optional(),
-        _meta: z.record(z.unknown()).optional(),
+        _meta: z.record(z.string(), z.unknown()).optional(),
       })
       .passthrough(),
     options: z.array(permissionOptionSchema).max(100),
@@ -941,7 +941,7 @@ function validateElicitationContent(
   elicitation: AcpPendingElicitation,
   input: unknown,
 ): Record<string, AcpElicitationContentValue> {
-  const content = z.record(z.unknown()).parse(input);
+  const content = z.record(z.string(), z.unknown()).parse(input);
   const fields = new Map(elicitation.fields.map((field) => [field.key, field]));
   if (Object.keys(content).some((key) => !fields.has(key))) {
     throw new Error('Elicitation response contains an unknown field');
@@ -1496,7 +1496,7 @@ export class AcpSessionClient {
       .parse(interactionIdInput);
     const response = z
       .union([
-        z.object({ action: z.literal('accept'), content: z.record(z.unknown()) }).strict(),
+        z.object({ action: z.literal('accept'), content: z.record(z.string(), z.unknown()) }).strict(),
         z.object({ action: z.enum(['decline', 'cancel']) }).strict(),
       ])
       .parse(responseInput);

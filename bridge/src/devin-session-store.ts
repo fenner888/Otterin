@@ -70,7 +70,7 @@ const chatMessageSchema = z
     tool_call_id: z.string().max(512).optional(),
     tool_calls: z.array(z.unknown()).max(100).optional(),
     thinking: z.unknown().optional(),
-    metadata: z.record(z.unknown()).optional(),
+    metadata: z.record(z.string(), z.unknown()).optional(),
   })
   .passthrough();
 
