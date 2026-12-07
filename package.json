@@ -110,7 +110,9 @@
       ".": "7.1.3",
       "decode-uri-component": "npm:@marmelab/decode-uri-component@0.2.3"
     },
-    "tar@7.x": "8.0.2",
+    "@expo/cli@54.x": {
+      "tar": "7.5.24"
+    },
     "undici": "6.29.1",
     "uuid": "11.1.1",
     "ws@6.x": "6.2.7",
