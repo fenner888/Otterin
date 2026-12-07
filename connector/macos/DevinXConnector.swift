@@ -1333,6 +1333,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private var statusSubscription: AnyCancellable?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        installMainMenu()
         installStatusItem()
         showWindow()
     }
@@ -1375,6 +1376,38 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     ) -> Bool {
         showWindow()
         return true
+    }
+
+    private func installMainMenu() {
+        let application = NSApplication.shared
+        let mainMenu = NSMenu()
+        let appItem = NSMenuItem()
+        let appMenu = NSMenu(title: "Otterin Connector")
+        appMenu.addItem(
+            withTitle: "Quit Otterin Connector",
+            action: #selector(NSApplication.terminate(_:)),
+            keyEquivalent: "q"
+        ).target = application
+        appItem.submenu = appMenu
+        mainMenu.addItem(appItem)
+
+        let editItem = NSMenuItem()
+        let editMenu = NSMenu(title: "Edit")
+        func addEditItem(_ title: String, _ selector: String, _ key: String, modifiers: NSEvent.ModifierFlags = .command) {
+            let item = editMenu.addItem(withTitle: title, action: NSSelectorFromString(selector), keyEquivalent: key)
+            item.target = nil
+            item.keyEquivalentModifierMask = modifiers
+        }
+        addEditItem("Undo", "undo:", "z")
+        addEditItem("Redo", "redo:", "z", modifiers: [.command, .shift])
+        editMenu.addItem(.separator())
+        addEditItem("Cut", "cut:", "x")
+        addEditItem("Copy", "copy:", "c")
+        addEditItem("Paste", "paste:", "v")
+        addEditItem("Select All", "selectAll:", "a")
+        editItem.submenu = editMenu
+        mainMenu.addItem(editItem)
+        application.mainMenu = mainMenu
     }
 
     private func installStatusItem() {
