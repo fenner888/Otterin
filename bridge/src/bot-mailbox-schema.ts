@@ -82,11 +82,13 @@ const botGrantScopeSchema = z
   .refine((grant) => grant.status || grant.start);
 
 export const botGrantInputSchema = botGrantScopeSchema.safeExtend({ expiresAt: time });
+const grantDisplayName = z.string().min(1).max(160).optional();
 export const phoneBotGrantInputSchema = botGrantScopeSchema.safeExtend({
   durationDays,
 });
 
 export const botGrantSchema = botGrantInputSchema.safeExtend({
+  name: grantDisplayName,
   revision: z.uuid(),
   grantedAt: time,
 });
@@ -125,7 +127,7 @@ export const mailboxPublicStateSchema = z
     configured: z.boolean(),
     phoneManagement: z.boolean(),
     tag: id,
-    grants: z.array(botGrantInputSchema).max(maximumBotGrants),
+    grants: z.array(botGrantInputSchema.safeExtend({ name: grantDisplayName })).max(maximumBotGrants),
     accessRequests: z.array(publicAccessRequestSchema).max(maximumBotAccessRequests).optional(),
     hasSameCreatorAccessRequests: z.boolean().optional(),
     workspaces: z

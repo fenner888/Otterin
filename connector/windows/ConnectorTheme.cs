@@ -31,6 +31,27 @@ internal static class ConnectorTheme
         return (Icon)source.Clone();
     }
 
+    internal static Image LoadWordmark(string name)
+    {
+        using var source = (Bitmap)LoadImage(name);
+        var left = source.Width;
+        var top = source.Height;
+        var right = 0;
+        var bottom = 0;
+        for (var y = 0; y < source.Height; y++)
+            for (var x = 0; x < source.Width; x++)
+                if (source.GetPixel(x, y).A > 0)
+                {
+                    left = Math.Min(left, x);
+                    top = Math.Min(top, y);
+                    right = Math.Max(right, x + 1);
+                    bottom = Math.Max(bottom, y + 1);
+                }
+        return right > left && bottom > top
+            ? source.Clone(Rectangle.FromLTRB(left, top, right, bottom), source.PixelFormat)
+            : new Bitmap(source);
+    }
+
     internal static Label Heading(string text) => new()
     {
         Text = text, AutoSize = true, Font = new Font("Segoe UI", 16, FontStyle.Bold),

@@ -502,7 +502,7 @@ internal sealed class ConnectorForm : Form
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 104));
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         var otter = ConnectorTheme.LoadImage("icon-welcome.png");
-        var wordmark = ConnectorTheme.LoadImage(ConnectorTheme.Canvas.GetBrightness() > 0.5f
+        var wordmark = ConnectorTheme.LoadWordmark(ConnectorTheme.Canvas.GetBrightness() > 0.5f
             ? "wordmark-onlight.png" : "wordmark-transparent.png");
         brandImages.AddRange([otter, wordmark]);
         header.Controls.Add(new PictureBox
@@ -517,8 +517,8 @@ internal sealed class ConnectorForm : Form
         };
         copy.Controls.Add(new PictureBox
         {
-            Image = wordmark, Size = new Size(164, 36), SizeMode = PictureBoxSizeMode.Zoom,
-            TabStop = false, AccessibleName = "Otterin", Margin = new Padding(0, 0, 0, 4),
+            Image = wordmark, Size = new Size(100, 36), SizeMode = PictureBoxSizeMode.Zoom,
+            TabStop = false, AccessibleName = "Otterin", Margin = new Padding(6, 0, 0, 4),
         });
         copy.Controls.Add(new Label
         {
@@ -740,17 +740,39 @@ internal sealed class ConnectorForm : Form
         foreach (var grant in mailbox.Grants)
         {
             var scope = mailbox.Workspaces.FirstOrDefault(item => item.Id == grant.WorkspaceId)?.Name ?? "Workspace unavailable";
-            var actions = string.Join(", ", new[] { grant.Status ? "Read status" : "", grant.Start ? "Request starts" : "" }.Where(action => action.Length > 0));
-            mailboxPanel.Controls.Add(new Label
+            var actions = string.Join(" · ", new[] { grant.Status ? "Read status" : "", grant.Start ? "Request starts (iPhone approval)" : "" }.Where(action => action.Length > 0));
+            var card = new ConnectorCard();
+            card.Controls.Add(ConnectorTheme.Heading(string.IsNullOrWhiteSpace(grant.Name) ? "Connected Bot" : grant.Name));
+            card.Controls.Add(new Label { Text = $"Workspace: {scope}", AutoSize = true });
+            card.Controls.Add(ConnectorTheme.Caption(actions));
+            card.Controls.Add(ConnectorTheme.Caption($"Expires {DateTimeOffset.FromUnixTimeMilliseconds(grant.ExpiresAt).LocalDateTime:MMM d, yyyy 'at' h:mm tt}"));
+            var details = new FlowLayoutPanel
             {
-                Text = $"{grant.BotId}\n{grant.UserId}\n{grant.CloudSessionId}\n{scope} · {actions}\nExpires {DateTimeOffset.FromUnixTimeMilliseconds(grant.ExpiresAt).LocalDateTime:g}",
-                AutoSize = true,
-                MaximumSize = new Size(490, 0),
-            });
-            mailboxPanel.Controls.Add(new TextBox { Text = grant.WorkspaceId, ReadOnly = true, Width = 440, AccessibleName = "Granted workspace ID" });
-            var revoke = new Button { Text = "Revoke grant", AutoSize = true };
+                AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Visible = false,
+            };
+            foreach (var (label, value) in new[]
+            {
+                ("Bot ID", grant.BotId), ("Creator ID", grant.UserId),
+                ("Session ID", grant.CloudSessionId), ("Granted workspace ID", grant.WorkspaceId),
+            })
+            {
+                details.Controls.Add(ConnectorTheme.Caption(label));
+                details.Controls.Add(new TextBox { Text = value, ReadOnly = true, Width = 380, AccessibleName = label });
+            }
+            var showDetails = new Button { Text = "Show details", AutoSize = true };
+            showDetails.Click += (_, _) =>
+            {
+                details.Visible = !details.Visible;
+                showDetails.Text = details.Visible ? "Hide details" : "Show details";
+            };
+            var revoke = new Button { Text = "Revoke access", AutoSize = true };
             revoke.Click += async (_, _) => await SendCommandAsync(new { version = 1, type = "mailbox_revoke", userId = grant.UserId });
-            mailboxPanel.Controls.Add(revoke);
+            var buttons = new FlowLayoutPanel { AutoSize = true, WrapContents = true };
+            buttons.Controls.Add(showDetails);
+            buttons.Controls.Add(revoke);
+            card.Controls.Add(buttons);
+            card.Controls.Add(details);
+            mailboxPanel.Controls.Add(card);
         }
         RenderManualMailboxGrant(mailbox.Workspaces);
     }
@@ -889,15 +911,20 @@ internal sealed class ConnectorForm : Form
 
     private void RenderManualMailboxGrant(List<MailboxWorkspace> availableWorkspaces)
     {
-        var disclosure = new CheckBox
+        var disclosure = new Button
         {
-            Text = "Add manually", Appearance = Appearance.Button, AutoSize = true, Checked = manualGrantExpanded,
+            Text = "Add manually", AutoSize = true,
         };
+        if (manualGrantExpanded) disclosure.Text = "Hide manual setup";
         var panel = new FlowLayoutPanel
         {
             FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, Visible = manualGrantExpanded,
         };
-        disclosure.CheckedChanged += (_, _) => panel.Visible = manualGrantExpanded = disclosure.Checked;
+        disclosure.Click += (_, _) =>
+        {
+            panel.Visible = manualGrantExpanded = !manualGrantExpanded;
+            disclosure.Text = manualGrantExpanded ? "Hide manual setup" : "Add manually";
+        };
         mailboxPanel.Controls.Add(disclosure);
         mailboxPanel.Controls.Add(panel);
         var botId = new TextBox { Width = 380, PlaceholderText = "Bot ID", AccessibleName = "Bot ID" };
@@ -1496,6 +1523,7 @@ internal sealed class MailboxWorkspace
 
 internal sealed class MailboxGrant
 {
+    [JsonPropertyName("name")] public string? Name { get; init; }
     [JsonPropertyName("botId")] public required string BotId { get; init; }
     [JsonPropertyName("userId")] public required string UserId { get; init; }
     [JsonPropertyName("cloudSessionId")] public required string CloudSessionId { get; init; }
