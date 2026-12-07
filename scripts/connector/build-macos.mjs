@@ -241,6 +241,7 @@ copyFileSync(resolve(repositoryRoot, 'LICENSE'), resolve(resourcesRoot, 'LICENSE
 run('/usr/bin/xcrun', [
   'swiftc',
   resolve(repositoryRoot, 'connector', 'macos', 'ConnectorProcessSupervisor.swift'),
+  resolve(repositoryRoot, 'connector', 'macos', 'ConnectorUpdater.swift'),
   resolve(repositoryRoot, 'connector', 'macos', 'DevinXConnector.swift'),
   resolve(repositoryRoot, 'connector', 'macos', 'ConnectorPairingCode.swift'),
   '-parse-as-library',

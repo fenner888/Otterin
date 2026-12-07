@@ -1,13 +1,15 @@
 # Connector update awareness
 
-Status: implemented and published for Connector 0.1.5
+Status: mobile compatibility checks were published in Connector 0.1.5; in-app
+desktop installation requires an updater-capable Connector build.
 
 ## Purpose
 
 DevinX must tell a paired-computer user when the installed DevinX Connector is too old for the
 mobile client. The Connector must also be able to tell its Mac user when a newer signed release is
-available. Updates remain explicit and user-approved: neither app silently downloads, mounts, or
-executes an installer.
+available. Updates remain explicit and user-approved: the iPhone app cannot
+install desktop software, and Connector does not download or install an update
+until the desktop user chooses **Install update**.
 
 ## Mobile compatibility contract
 
@@ -23,17 +25,36 @@ executes an installer.
 - The mobile client compares the validated semantic version with its minimum supported Connector
   version. A legacy or older Connector produces a visible **Connector update required** notice and
   an **Open official release** action to
-  `https://github.com/fenner888/Devinx/releases/latest`.
+  `https://github.com/fenner888/Otterin/releases/latest`.
 
 ## macOS release check
 
 - Connector checks GitHub's public latest-release API after launch. No Devin credentials, paired
   device data, session data, or telemetry are included in the request.
-- The response is decoded into a bounded shape. Only tags matching `connector-vMAJOR.MINOR.PATCH`
-  and release URLs on `github.com/fenner888/Devinx/releases/` are accepted.
+- The response is decoded into a bounded shape. Only stable releases with tags
+  matching `connector-vMAJOR.MINOR.PATCH` and the corresponding official
+  `github.com/fenner888/Otterin/releases/tag/` URL are accepted.
 - Network, decoding, or validation failure is non-fatal and does not affect pairing or sessions.
-- When a higher version exists, Connector shows **Update available** with a user-initiated link to
-  the validated official release page. It never downloads or runs the artifact itself.
+- For a newer version, **Install update** downloads the exact Apple Silicon DMG
+  and its SHA-256 sidecar. Only HTTPS from GitHub and its explicitly allowed
+  release-asset hosts is accepted. The updater checks the digest, mounts
+  read-only, and verifies strict code signing, the existing app's bundle
+  identifier and Developer ID team, Gatekeeper acceptance, and the exact
+  expected bundle version.
+- The updater stages a verified replacement on the same filesystem, detaches
+  the DMG, and waits for Connector to quit before atomically exchanging the
+  bundles and reopening Connector. If the relaunch command fails, it attempts
+  to restore the prior bundle. Installation requires a writable install
+  location and never requests elevation. Failures offer **Open release page**.
+
+## Windows Store updates
+
+- The Store-packaged Connector checks its own Microsoft Store package via
+  `StoreContext`. **Install update** requests the Store-managed download and
+  installation. Store confirmation or closing and reopening Connector may
+  be necessary.
+- Unpackaged Connector builds and Store update failures offer **Open Microsoft
+  Store**. No unsigned EXE, ZIP, or MSIX is downloaded or installed.
 
 ## Security and release gates
 

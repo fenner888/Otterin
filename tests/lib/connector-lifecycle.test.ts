@@ -1,5 +1,7 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 
 const connectorSource = readFileSync(
   resolve(__dirname, '../../connector/macos/DevinXConnector.swift'),
@@ -9,46 +11,73 @@ const supervisorSource = readFileSync(
   resolve(__dirname, '../../connector/macos/ConnectorProcessSupervisor.swift'),
   'utf8',
 );
+const updaterSourcePath = resolve(__dirname, '../../connector/macos/ConnectorUpdater.swift');
+const updaterSource = readFileSync(updaterSourcePath, 'utf8');
 
 describe('macOS Connector lifecycle', () => {
-  it('explains manual installation in the update notice', () => {
+  it('offers explicit in-app installation and an official release page on failure', () => {
     expect(connectorSource).toContain('"Check for updates"');
-    expect(connectorSource).toContain('.disabled(model.isCheckingUpdate)');
-    expect(connectorSource).toContain('guard !isCheckingUpdate else { return }');
+    expect(connectorSource).toContain('.disabled(model.isCheckingUpdate || model.isInstallingUpdate)');
+    expect(connectorSource).toContain('guard !isCheckingUpdate, !isInstallingUpdate');
     expect(connectorSource).toContain('.reloadIgnoringLocalCacheData');
     expect(connectorSource).toContain('Could not check for updates.');
     expect(connectorSource).toContain('You are up to date.');
-    expect(connectorSource).toContain('Button("Download update")');
-    expect(connectorSource).toContain('This update does not install automatically');
-    expect(connectorSource).toContain('Applications and choose Replace');
-    expect(connectorSource).toContain('Updating the iPhone app does not update Connector');
+    expect(connectorSource).toContain('Button("Install update") { model.installUpdate() }');
+    expect(connectorSource).toMatch(/if model\.updateInstallFailed \{[\s\S]*?Button\("Open release page"\)/);
     expect(connectorSource).toContain('Your pairing is kept');
   });
 
-  it('accepts only official release paths for the original and renamed repositories', () => {
-    const officialReleasePathPrefixes = [
-      '/fenner888/Devinx/releases/',
-      '/fenner888/Otterin/releases/',
-    ];
-    const isOfficialReleasePath = (path: string) =>
-      officialReleasePathPrefixes.some((prefix) => path.startsWith(prefix));
-
-    expect(connectorSource).toContain(
-      'connectorReleaseApi = URL(string: "https://api.github.com/repos/fenner888/Devinx/releases/latest")!',
-    );
-    expect(connectorSource).toContain('let officialReleasePathPrefixes = [');
-    for (const prefix of officialReleasePathPrefixes) {
-      expect(connectorSource).toContain(`"${prefix}"`);
-    }
-    expect(connectorSource).toContain(
-      'officialReleasePathPrefixes.contains { components.path.hasPrefix($0) }',
-    );
-    expect(isOfficialReleasePath('/fenner888/Devinx/releases/download/connector-v0.1.17')).toBe(true);
-    expect(isOfficialReleasePath('/fenner888/Otterin/releases/download/connector-v0.1.17')).toBe(true);
-    expect(isOfficialReleasePath('/fenner888/Otterin-evil/releases/latest')).toBe(false);
-    expect(isOfficialReleasePath('/someoneelse/Otterin/releases/latest')).toBe(false);
-    expect(isOfficialReleasePath('/fenner888/Otterin/releases-evil/latest')).toBe(false);
+  it('uses the current official feed and checks the app before swapping bundles', () => {
+    expect(updaterSource).toContain('https://api.github.com/repos/fenner888/Otterin/releases/latest');
+    expect(updaterSource).toContain('["attach", "-readonly", "-nobrowse", "-noautoopen"');
+    expect(updaterSource).toContain('["--verify", "--deep", "--strict", candidate.path]');
+    expect(updaterSource).toContain('["--verify", "--strict", "-R", requirement, candidate.path]');
+    expect(updaterSource).toContain('kSecCodeInfoTeamIdentifier');
+    expect(updaterSource).toContain('["--assess", "--type", "execute"');
+    expect(updaterSource).toContain('UInt32(RENAME_SWAP)');
   });
+
+  const itOnMac = process.platform === 'darwin' ? it : it.skip;
+  itOnMac('typechecks the full Apple Silicon Connector with the updater', () => {
+    const sourceDirectory = resolve(__dirname, '../../connector/macos');
+    const compilation = spawnSync(
+      '/usr/bin/xcrun',
+      [
+        'swiftc', '-parse-as-library', '-typecheck', '-target', 'arm64-apple-macos13.0',
+        ...[
+          'ConnectorPairingCode.swift', 'ConnectorProcessSupervisor.swift',
+          'ConnectorUpdater.swift', 'DevinXConnector.swift',
+        ].map((file) => join(sourceDirectory, file)),
+      ],
+      { encoding: 'utf8', timeout: 60_000 },
+    );
+    expect({ status: compilation.status, stderr: compilation.stderr }).toEqual({
+      status: 0,
+      stderr: '',
+    });
+  }, 65_000);
+
+  itOnMac('validates release selection, redirects, versions, and checksums in Swift', () => {
+    const work = mkdtempSync(join(tmpdir(), 'otterin-updater-test-'));
+    const executable = join(work, 'updater-harness');
+    const harness = resolve(__dirname, '../../scripts/connector/ConnectorUpdaterHarness.swift');
+    try {
+      const compilation = spawnSync(
+        '/usr/bin/xcrun',
+        ['swiftc', '-parse-as-library', updaterSourcePath, harness, '-o', executable],
+        { encoding: 'utf8', timeout: 60_000 },
+      );
+      expect({ status: compilation.status, stderr: compilation.stderr }).toEqual({
+        status: 0,
+        stderr: '',
+      });
+      const run = spawnSync(executable, [], { encoding: 'utf8', timeout: 10_000 });
+      expect({ status: run.status, stderr: run.stderr }).toEqual({ status: 0, stderr: '' });
+      expect(run.stdout).toContain('PASS release selection, redirect policy, version comparison and SHA-256');
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  }, 75_000);
 
   it('keeps the runtime available after the window closes and exposes explicit menu actions', () => {
     expect(connectorSource).toMatch(
@@ -122,5 +151,17 @@ describe('macOS Connector lifecycle', () => {
       'On iPhone: Otterin → Your computer → Pair a computer → Scan pairing code',
     );
     expect(connectorSource).not.toContain('Settings → Computers');
+  });
+});
+
+describe('Windows Connector updates', () => {
+  it('uses the Store APIs only for the official packaged Connector and preserves the Store fallback', () => {
+    const source = readFileSync(resolve(__dirname, '../../connector/windows/Program.cs'), 'utf8');
+    expect(source).toContain('if (!IsStorePackage()) throw new InvalidOperationException();');
+    expect(source).toContain('global::WinRT.Interop.InitializeWithWindow.Initialize(context, Handle);');
+    expect(source).toContain('GetAppAndOptionalStorePackageUpdatesAsync()');
+    expect(source).toContain('RequestDownloadAndInstallStorePackageUpdatesAsync(availableUpdates)');
+    expect(source).toContain('releasesButton.Visible = !usesStoreUpdates;');
+    expect(source).toMatch(/private void ShowStoreInstallFallback\(\)\s*\{[^}]*releasesButton\.Visible = true;/);
   });
 });
