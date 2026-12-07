@@ -194,9 +194,19 @@ describe('Windows Connector Bot mailbox', () => {
     expect(source).toContain('workspaceId = workspace.Id, status = status.Checked, start = start.Checked, durationDays = (int)days.Value');
     expect(source.match(/type = "mailbox_access", command/g)).toHaveLength(3);
     expect(source).toContain('ExpiresAt <= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()');
-    expect(source).toContain('allowAll.Enabled = canAllow && !mailbox.AccessRequests.Any(request => request.Expired)');
+    expect(source).toContain('!mailbox.AccessRequests.Any(request => request.Expired)');
     expect(source).toContain('action.Allow.Enabled = canAllow && !expired');
     expect(source).toContain('action.Dismiss.Enabled = !expired');
+  });
+
+  it('blocks same-creator batches and brings bridge errors into view', () => {
+    expect(source).toContain('[JsonPropertyName("hasSameCreatorAccessRequests")]');
+    expect(source).toContain('Two requests come from the same Bot; allow them one at a time.');
+    expect(source).toContain('bool CanAllowAll() => CanAllow() && !mailbox.HasSameCreatorAccessRequests');
+    expect(source).toContain('allowAll.Enabled = CanAllowAll();');
+    expect(source).toContain('if (!CanAllowAll() || workspaces.SelectedItem is not MailboxWorkspace workspace) return;');
+    expect(source).toMatch(/case "error" when connectorEvent.Code == "mailbox_failed":\s+ShowMailboxError\(/);
+    expect(source).toContain('content.ScrollControlIntoView(mailboxNotice)');
   });
 
   it('copies a hello instruction and gates the manual grant on field validation', () => {

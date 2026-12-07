@@ -551,7 +551,10 @@ internal sealed class ConnectorForm : Form
                     mailboxNotice.Text = "Check the mailbox token, organization, and Devin permissions.";
                 break;
             case "error" when connectorEvent.Code == "mailbox_failed":
-                mailboxNotice.Text = "Could not update the Bot mailbox. Check the fields and try again.";
+                ShowMailboxError("Could not update the Bot mailbox. Check the fields or refresh and try again.");
+                break;
+            case "error" when connectorEvent.Code == "mailbox_access_unavailable":
+                ShowMailboxError("This access request expired or was already decided. Refresh the mailbox.");
                 break;
             case "error":
                 if (connectorEvent.Code == "pairing_expired")
@@ -570,6 +573,12 @@ internal sealed class ConnectorForm : Form
         var button = new Button { Text = label, AutoSize = true };
         button.Click += async (_, _) => await SendCommandAsync(new { version = 1, type });
         return button;
+    }
+
+    private void ShowMailboxError(string message)
+    {
+        mailboxNotice.Text = message;
+        if (mailboxNotice.Parent is ScrollableControl content) content.ScrollControlIntoView(mailboxNotice);
     }
 
     private void RenderMailbox(ConnectorMailbox mailbox)
@@ -663,14 +672,21 @@ internal sealed class ConnectorForm : Form
         panel.Controls.Add(new Label { Text = "Expires in days", AutoSize = true });
         panel.Controls.Add(days);
 
+        bool CanAllowAll() => CanAllow() && !mailbox.HasSameCreatorAccessRequests &&
+            !mailbox.AccessRequests.Any(request => request.Expired);
         Button? allowAll = null;
         if (mailbox.AccessRequests.Count > 1)
         {
+            if (mailbox.HasSameCreatorAccessRequests)
+                panel.Controls.Add(new Label
+                {
+                    Text = "Two requests come from the same Bot; allow them one at a time.",
+                    AutoSize = true, MaximumSize = new Size(420, 0),
+                });
             allowAll = new Button { Text = "Allow all", AutoSize = true };
             allowAll.Click += async (_, _) =>
             {
-                if (!CanAllow() || workspaces.SelectedItem is not MailboxWorkspace workspace ||
-                    mailbox.AccessRequests.Any(request => request.Expired)) return;
+                if (!CanAllowAll() || workspaces.SelectedItem is not MailboxWorkspace workspace) return;
                 var command = new
                 {
                     action = "allow_all_access", requestIds = mailbox.AccessRequests.Select(request => request.Id).ToArray(),
@@ -728,7 +744,7 @@ internal sealed class ConnectorForm : Form
         {
             var canAllow = CanAllow();
             if (allowAll is not null)
-                allowAll.Enabled = canAllow && !mailbox.AccessRequests.Any(request => request.Expired);
+                allowAll.Enabled = CanAllowAll();
             foreach (var action in actions)
             {
                 var expired = action.Request.Expired;
@@ -1336,6 +1352,7 @@ internal sealed class ConnectorMailbox
     [JsonPropertyName("workspaces")] public List<MailboxWorkspace> Workspaces { get; init; } = [];
     [JsonPropertyName("grants")] public List<MailboxGrant> Grants { get; init; } = [];
     [JsonPropertyName("accessRequests")] public List<MailboxAccessRequest> AccessRequests { get; init; } = [];
+    [JsonPropertyName("hasSameCreatorAccessRequests")] public bool HasSameCreatorAccessRequests { get; init; }
 }
 
 internal sealed class MailboxAccessRequest
