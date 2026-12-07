@@ -12,7 +12,8 @@ That button sends one authenticated request using the
 
 - New Cloud session: send the preview as `prompt`.
 - Existing Bot session: send the preview as `message` to the selected session.
-  The picker uses Bot or service user attribution returned by Devin. This
+  The picker uses explicit Bot IDs or Cloud settings mappings matched to
+  Devin-reported user/service user IDs, just like the Cloud session list. This
   attribution is not a Connector grant. The public API cannot message a
   Bot's main chat or assign a new Cloud session to a Bot.
 

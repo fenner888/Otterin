@@ -20,8 +20,10 @@ Cloud access is off.
   HTTPS on `app.devin.ai`. No Cloud requests are allowed before credentials
   load successfully or after sign-out, including deep links.
 - The published v3 API has no Bot directory and does not guarantee Bot
-  attribution. Display a Bot group only when the provider response
-  identifies a Bot; use **Cloud** for unreported or unrecognized creators.
+  attribution. Display a Bot group only for an explicit API Bot ID or an
+  API-reported user/service user ID matched by a saved Cloud settings mapping.
+  The device Keychain stores these label-to-ID mappings with the Cloud
+  credentials; signing out removes them. Use **Cloud** for other creators.
   Grouping is presentation only and must never authorize Connector actions.
 - No Local content is sent to Cloud in this phase. Creating and messaging
   from the phone is handled in the separate handoff phase.

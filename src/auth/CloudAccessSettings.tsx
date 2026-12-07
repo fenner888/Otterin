@@ -4,17 +4,43 @@ import { useRouter } from 'expo-router';
 
 import { useTheme } from '@theme/index';
 
-import { connectCloud, disconnectCloud, useCloudAccess } from './cloudAccess';
+import {
+  connectCloud,
+  disconnectCloud,
+  removeCloudBotMapping,
+  saveCloudBotMapping,
+  useCloudAccess,
+} from './cloudAccess';
 
 export function CloudAccessSettings({ signOutOnly = false }: { signOutOnly?: boolean }) {
   const router = useRouter();
   const { tokens } = useTheme();
-  const { enabled, ready, busy } = useCloudAccess();
+  const { enabled, ready, busy, botMappings } = useCloudAccess();
   const [settingUp, setSettingUp] = useState(false);
   const [pat, setPat] = useState('');
   const [orgId, setOrgId] = useState('');
   const [error, setError] = useState<string>();
   const [retrySignOut, setRetrySignOut] = useState(false);
+  const [botLabel, setBotLabel] = useState('');
+  const [botUserId, setBotUserId] = useState('');
+  const [editingLabel, setEditingLabel] = useState<string>();
+
+  function resetBotEditor() {
+    setBotLabel('');
+    setBotUserId('');
+    setEditingLabel(undefined);
+  }
+
+  async function updateBot(saveMapping: boolean, label: string) {
+    setError(undefined);
+    try {
+      if (saveMapping) await saveCloudBotMapping(label, botUserId, editingLabel);
+      else await removeCloudBotMapping(label);
+      if (saveMapping || label === editingLabel) resetBotEditor();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'Could not update Bot mappings.');
+    }
+  }
 
   async function save() {
     setError(undefined);
@@ -33,6 +59,7 @@ export function CloudAccessSettings({ signOutOnly = false }: { signOutOnly?: boo
     setError(undefined);
     try {
       await disconnectCloud();
+      resetBotEditor();
       setRetrySignOut(false);
     } catch (failure) {
       setRetrySignOut(true);
@@ -125,6 +152,82 @@ export function CloudAccessSettings({ signOutOnly = false }: { signOutOnly?: boo
         >
           <Text className="text-brand-text text-text14">Open Cloud sessions</Text>
         </Pressable>
+      )}
+      {enabled && !signOutOnly && (
+        <View className="gap-2 px-4 pb-3">
+          <Text className="text-text-hi text-text14">Bot mappings</Text>
+          <Text className="text-text-low text-text12">
+            Match a Bot label to its Devin user or service user ID. This does not grant Connector
+            access.
+          </Text>
+          {botMappings.map(({ label, id }) => (
+            <View key={label} className="flex-row flex-wrap items-center gap-3">
+              <Text className="text-text-hi text-text14">{label}</Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Edit ${label}`}
+                disabled={busy}
+                className="min-h-11 justify-center"
+                onPress={() => {
+                  setEditingLabel(label);
+                  setBotLabel(label);
+                  setBotUserId(id);
+                }}
+              >
+                <Text className="text-brand-text text-text14">Edit</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Remove ${label}`}
+                disabled={busy}
+                className="min-h-11 justify-center"
+                onPress={() => updateBot(false, label)}
+              >
+                <Text className="text-brand-text text-text14">Remove</Text>
+              </Pressable>
+            </View>
+          ))}
+          <TextInput
+            accessibilityLabel="Bot label"
+            placeholder="Bot label"
+            placeholderTextColor={tokens.textLow.hex}
+            className="rounded-input bg-surface2 px-3 py-2.5 text-text-hi text-text14"
+            maxLength={80}
+            value={botLabel}
+            onChangeText={setBotLabel}
+            editable={!busy}
+          />
+          <TextInput
+            accessibilityLabel="Devin user ID"
+            placeholder="Devin user or service user ID"
+            placeholderTextColor={tokens.textLow.hex}
+            className="rounded-input bg-surface2 px-3 py-2.5 text-text-hi text-text14"
+            autoCapitalize="none"
+            autoCorrect={false}
+            maxLength={128}
+            value={botUserId}
+            onChangeText={setBotUserId}
+            editable={!busy}
+          />
+          <Pressable
+            accessibilityRole="button"
+            disabled={busy || !botLabel.trim() || !botUserId.trim()}
+            className="self-start min-h-11 justify-center"
+            onPress={() => updateBot(true, botLabel)}
+          >
+            <Text className="text-brand-text text-text14">Save Bot mapping</Text>
+          </Pressable>
+          {editingLabel !== undefined && (
+            <Pressable
+              accessibilityRole="button"
+              disabled={busy}
+              className="self-start min-h-11 justify-center"
+              onPress={resetBotEditor}
+            >
+              <Text className="text-brand-text text-text14">Cancel editing Bot mapping</Text>
+            </Pressable>
+          )}
+        </View>
       )}
       {error && (
         <Text accessibilityRole="alert" className="text-failed text-text12 px-4 pb-3">

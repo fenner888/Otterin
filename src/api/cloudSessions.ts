@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { requestCloud } from '@auth/cloudAccess';
+import { requestCloud, type CloudBotMapping } from '@auth/cloudAccess';
 import { statusLabels, type StatusLabelKey } from '@theme/tokens';
 
 export const cloudQueryKey = ['cloud'] as const;
@@ -12,10 +12,6 @@ const sessionIdSchema = z
 const botIdSchema = z
   .string()
   .regex(/^bot-[A-Za-z0-9_-]+$/)
-  .max(128);
-const serviceUserIdSchema = z
-  .string()
-  .regex(/^service-user-[A-Za-z0-9_-]+$/)
   .max(128);
 const cursorSchema = z.string().min(1).max(4096);
 const handoffTextSchema = z
@@ -107,13 +103,17 @@ export async function sendCloudHandoff(
   );
 }
 
-export function cloudBotId(session: CloudSession): string | undefined {
-  for (const candidate of [session.bot_id, session.service_user_id, session.user_id]) {
-    const parsed = botIdSchema.safeParse(candidate);
-    if (parsed.success) return parsed.data;
-  }
-  const serviceUser = serviceUserIdSchema.safeParse(session.service_user_id);
-  if (serviceUser.success) return serviceUser.data;
+export function cloudBotId(
+  session: CloudSession,
+  mappings: readonly CloudBotMapping[],
+): string | undefined {
+  const explicit = botIdSchema.safeParse(session.bot_id);
+  if (explicit.success) return explicit.data;
+  return mappings.find(({ id }) => id === session.service_user_id || id === session.user_id)?.id;
+}
+
+export function cloudBotLabel(id: string, mappings: readonly CloudBotMapping[]): string {
+  return mappings.find((mapping) => mapping.id === id)?.label ?? id;
 }
 
 export function cloudSessionStatus(session: CloudSession): string {
@@ -159,7 +159,12 @@ export function cloudSessionStatus(session: CloudSession): string {
 export function cloudWebUrl(value: string): string | undefined {
   try {
     const url = new URL(value);
-    if (url.protocol === 'https:' && url.host === 'app.devin.ai' && !url.username && !url.password) {
+    if (
+      url.protocol === 'https:' &&
+      url.host === 'app.devin.ai' &&
+      !url.username &&
+      !url.password
+    ) {
       return url.toString();
     }
   } catch {

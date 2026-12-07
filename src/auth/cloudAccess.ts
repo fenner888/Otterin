@@ -4,6 +4,17 @@ import { z } from 'zod';
 import { deleteSecret, getSecret, storeSecret } from './keychain';
 
 const credentialsKey = 'otterin.cloud.pat.v1';
+const botMappingSchema = z.object({
+  label: z.string().trim().min(1).max(80),
+  id: z
+    .string()
+    .trim()
+    .regex(/^[A-Za-z0-9_-]+$/)
+    .max(128),
+});
+export type CloudBotMapping = z.infer<typeof botMappingSchema>;
+const botMappingsSchema = z.array(botMappingSchema).max(50);
+
 const credentialsSchema = z
   .object({
     pat: z
@@ -16,6 +27,7 @@ const credentialsSchema = z
       .trim()
       .regex(/^org[-_][A-Za-z0-9_-]+$/)
       .max(128),
+    botMappings: botMappingsSchema.optional(),
   })
   .strict();
 
@@ -23,12 +35,14 @@ type CloudAccess = {
   ready: boolean;
   enabled: boolean;
   busy: boolean;
+  botMappings: readonly CloudBotMapping[];
 };
 
 export const useCloudAccess = create<CloudAccess>(() => ({
   ready: false,
   enabled: false,
   busy: false,
+  botMappings: [],
 }));
 
 let credentials: z.infer<typeof credentialsSchema> | null = null;
@@ -49,7 +63,11 @@ export function initializeCloudAccess(): Promise<void> {
     } catch {
       // An unreadable record must not enable Cloud.
     } finally {
-      useCloudAccess.setState({ ready: true, enabled: credentials !== null });
+      useCloudAccess.setState({
+        ready: true,
+        enabled: credentials !== null,
+        botMappings: credentials?.botMappings ?? [],
+      });
     }
   })();
   return initialization;
@@ -77,11 +95,58 @@ export async function connectCloud(pat: string, orgId: string): Promise<void> {
   }
 }
 
+export async function saveCloudBotMapping(
+  label: string,
+  id: string,
+  previousLabel?: string,
+): Promise<void> {
+  const result = botMappingSchema.safeParse({ label, id });
+  if (!result.success) throw new Error('Enter a Bot label and a valid Devin user ID.');
+  const mappings = useCloudAccess.getState().botMappings;
+  await updateBotMappings([
+    ...mappings.filter(
+      (mapping) =>
+        mapping.label !== previousLabel &&
+        mapping.label !== result.data.label &&
+        mapping.id !== result.data.id,
+    ),
+    result.data,
+  ]);
+}
+
+export async function removeCloudBotMapping(label: string): Promise<void> {
+  await updateBotMappings(
+    useCloudAccess.getState().botMappings.filter((mapping) => mapping.label !== label),
+  );
+}
+
+async function updateBotMappings(mappings: CloudBotMapping[]): Promise<void> {
+  if (!credentials || useCloudAccess.getState().busy)
+    throw new Error('Cloud settings are not available.');
+  const result = botMappingsSchema.safeParse(mappings);
+  if (!result.success) throw new Error('You can save up to 50 Bot mappings.');
+  const next = { ...credentials, botMappings: result.data };
+  const startedAt = ++revision;
+  useCloudAccess.setState({ busy: true });
+  try {
+    storageWrite = storeSecret(credentialsKey, JSON.stringify(next));
+    await storageWrite;
+    if (startedAt !== revision) return;
+    credentials = next;
+    useCloudAccess.setState({ botMappings: next.botMappings });
+  } catch {
+    throw new Error('Bot mappings could not be stored securely.');
+  } finally {
+    storageWrite = undefined;
+    if (startedAt === revision) useCloudAccess.setState({ busy: false });
+  }
+}
+
 export async function disconnectCloud(): Promise<void> {
   const startedAt = ++revision;
   credentials = null;
   for (const controller of inFlight) controller.abort();
-  useCloudAccess.setState({ enabled: false, busy: true });
+  useCloudAccess.setState({ enabled: false, busy: true, botMappings: [] });
   try {
     await storageWrite?.catch(() => {});
     await deleteSecret(credentialsKey);

@@ -4,7 +4,14 @@ import { useEffect, useRef, useState } from 'react';
 import { Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { cloudBotId, cloudQueryKey, listCloudSessions, sendCloudHandoff } from '@api/cloudSessions';
+import {
+  cloudBotId,
+  cloudBotLabel,
+  cloudQueryKey,
+  listCloudSessions,
+  sendCloudHandoff,
+} from '@api/cloudSessions';
+import { useCloudAccess } from '@auth/cloudAccess';
 import { PrivacyShield } from '@components/PrivacyShield';
 import { buildCloudHandoff } from '@lib/cloudHandoff';
 import { useTheme } from '@theme/index';
@@ -22,6 +29,7 @@ export function ComputerHandoffSheet({
   const router = useRouter();
   const { tokens } = useTheme();
   const queryClient = useQueryClient();
+  const mappings = useCloudAccess((state) => state.botMappings);
   const [repository, setRepository] = useState('');
   const [branch, setBranch] = useState('');
   const [summary, setSummary] = useState('');
@@ -52,7 +60,7 @@ export function ComputerHandoffSheet({
         ) {
           return [];
         }
-        const bot = cloudBotId(session);
+        const bot = cloudBotId(session, mappings);
         return bot ? [[session.session_id, { session, bot }] as const] : [];
       }),
     ),
@@ -188,7 +196,7 @@ export function ComputerHandoffSheet({
                     {session.title || 'Untitled session'}
                   </Text>
                   <Text className="text-text-low text-text12">
-                    {bot} · {id}
+                    {cloudBotLabel(bot, mappings)} · {id}
                   </Text>
                 </Pressable>
               ))}

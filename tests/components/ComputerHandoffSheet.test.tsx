@@ -4,6 +4,7 @@ import React from 'react';
 import { AppState, Modal, type AppStateStatus } from 'react-native';
 
 import { listCloudSessions, sendCloudHandoff } from '@api/cloudSessions';
+import { useCloudAccess } from '@auth/cloudAccess';
 import { ComputerHandoffSheet } from '@components/sessions/ComputerHandoffSheet';
 import { buildCloudHandoff } from '@lib/cloudHandoff';
 
@@ -25,7 +26,7 @@ const session = {
   session_id: 'frankie-session',
   url: '',
   status: 'running',
-  service_user_id: 'service-user-test',
+  user_id: 'service-user-test',
   title: 'Frankie task',
 };
 
@@ -49,6 +50,7 @@ describe('Local handoff preview', () => {
 
   beforeEach(() => {
     jest.resetAllMocks();
+    useCloudAccess.setState({ botMappings: [{ label: 'Frankie', id: 'service-user-test' }] });
     onAppStateChange = undefined;
     jest.spyOn(AppState, 'addEventListener').mockImplementation((_, callback) => {
       onAppStateChange = callback;
@@ -58,7 +60,10 @@ describe('Local handoff preview', () => {
     jest.mocked(listCloudSessions).mockResolvedValue({ items: [session], has_next_page: false });
   });
 
-  afterEach(() => jest.restoreAllMocks());
+  afterEach(() => {
+    jest.restoreAllMocks();
+    useCloudAccess.setState({ botMappings: [] });
+  });
 
   it.each(['feature/release+build', 'team/café', 'feature/-release'])(
     'preserves the valid Git branch %s in the preview',
@@ -128,7 +133,7 @@ describe('Local handoff preview', () => {
     const { screen } = setup();
     fireEvent.press(screen.getByText('Existing Bot session'));
     await screen.findByText('Frankie task');
-    expect(screen.getByText(`service-user-test · ${session.session_id}`)).toBeTruthy();
+    expect(screen.getByText(`Frankie · ${session.session_id}`)).toBeTruthy();
     fireEvent.press(screen.getByRole('button', { name: 'Confirm handoff' }));
     expect(sendCloudHandoff).not.toHaveBeenCalled();
     fireEvent.press(screen.getByText('Frankie task'));
@@ -156,6 +161,13 @@ describe('Local handoff preview', () => {
           title: 'Expired contract task',
         },
         { ...session, status: 'suspended', status_detail: 'inactivity' },
+        {
+          ...session,
+          session_id: 'unmapped',
+          user_id: 'unmapped',
+          service_user_id: 'service-user-unmapped',
+          title: 'Unmapped task',
+        },
       ],
       has_next_page: false,
     });
@@ -165,5 +177,6 @@ describe('Local handoff preview', () => {
     expect(screen.queryByText('Ended task')).toBeNull();
     expect(screen.queryByText('Expired task')).toBeNull();
     expect(screen.queryByText('Expired contract task')).toBeNull();
+    expect(screen.queryByText('Unmapped task')).toBeNull();
   });
 });
