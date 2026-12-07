@@ -2,7 +2,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import type { EffectCallback, ReactNode } from 'react';
 
-import { readBotMailbox, readBotWorkspaceStatus, requestBotWorkspaceStatus } from '@auth/computerBridge';
+import { ComputerBridgeError, readBotMailbox, readBotWorkspaceStatus, requestBotWorkspaceStatus } from '@auth/computerBridge';
+import type { BotMailboxRead } from '@auth/computerBridge';
 import BotsScreen from '../../src/app/(main)/bots';
 
 const mockPush = jest.fn();
@@ -26,13 +27,24 @@ jest.mock('@auth/computerBridge', () => ({
   readBotMailbox: jest.fn(),
   requestBotWorkspaceStatus: jest.fn(),
   readBotWorkspaceStatus: jest.fn(),
-  ComputerBridgeError: class extends Error {},
+  ComputerBridgeError: jest.requireActual('@auth/computerBridge').ComputerBridgeError,
 }));
 
 const grantId = 'b8d37271-4433-476b-bc56-753662215daa';
 const nonce = 'd42039b3-aca6-4c30-885e-8bb10124ddac';
 const workspaceId = `workspace_${'A'.repeat(43)}`;
 const mac = { bridgeId: 'main-mac', computerName: 'Test Mac' };
+const approvedMailbox = (): Extract<BotMailboxRead, { kind: 'modern' }> => ({
+  kind: 'modern',
+  mailbox: {
+    configured: true, phoneManagement: false, tag: 'otterin-test',
+    pending: [], workspaces: [{ id: workspaceId, name: 'swe-2-demo' }],
+    grants: [{
+      grantId, botId: 'bot-123', userId: 'creator', cloudSessionId: 'devin-bot',
+      workspaceId, name: 'Frankie', workspaceName: 'swe-2-demo', start: false, status: true, expiresAt: Date.now() + 60_000,
+    }],
+  },
+});
 const screenForBots = () => render(
   <QueryClientProvider client={new QueryClient()}>
     <BotsScreen />
@@ -55,17 +67,7 @@ it('offers pairing as the next step before prerequisites exist', () => {
 it('discovers Frankie without mappings and displays the result from the selected Connector nonce', async () => {
   jest.useFakeTimers();
   mockConnections.mockReturnValue({ computers: [mac], isLoading: false });
-  jest.mocked(readBotMailbox).mockResolvedValue({
-    kind: 'modern',
-    mailbox: {
-      configured: true, phoneManagement: false, tag: 'otterin-test',
-      pending: [], workspaces: [{ id: workspaceId, name: 'swe-2-demo' }],
-      grants: [{
-        grantId, botId: 'bot-123', userId: 'creator', cloudSessionId: 'devin-bot',
-        workspaceId, name: 'Frankie', workspaceName: 'swe-2-demo', start: false, status: true, expiresAt: Date.now() + 60_000,
-      }],
-    },
-  });
+  jest.mocked(readBotMailbox).mockResolvedValue(approvedMailbox());
   jest.mocked(requestBotWorkspaceStatus).mockResolvedValue({ status: 'waiting', nonce });
   jest.mocked(readBotWorkspaceStatus).mockResolvedValue({ status: 'active', checkedAt: Date.now() });
   try {
@@ -82,4 +84,67 @@ it('discovers Frankie without mappings and displays the result from the selected
   } finally {
     jest.useRealTimers();
   }
+});
+
+it.each([
+  ['expired', /renew access on Connector/],
+  ['revoked', /Review access on Connector/],
+  ['denied', /Check its permissions on the computer/],
+] as const)('keeps a grant inactive after a %s status failure', async (reason, recovery) => {
+  jest.useFakeTimers();
+  try {
+    mockConnections.mockReturnValue({ computers: [mac], isLoading: false });
+    const approved = approvedMailbox();
+    jest.mocked(readBotMailbox).mockResolvedValue(approved);
+    jest.mocked(requestBotWorkspaceStatus)
+      .mockResolvedValueOnce({ status: 'active', checkedAt: Date.now() })
+      .mockResolvedValueOnce({ status: 'waiting', nonce });
+    jest.mocked(readBotWorkspaceStatus).mockResolvedValueOnce({ status: 'failed', reason });
+    const screen = screenForBots();
+    fireEvent.press(await screen.findByRole('button', { name: 'Frankie' }));
+    const check = () => screen.getByRole('button', { name: 'Check workspace status' });
+    await act(async () => fireEvent.press(check()));
+    expect(screen.getByText(/^Approved/)).toBeTruthy();
+    expect(screen.getByText(/^Last verified: Active/)).toBeTruthy();
+
+    let finishRead!: (result: BotMailboxRead) => void;
+    jest.mocked(readBotMailbox).mockClear().mockReturnValueOnce(new Promise((resolve) => { finishRead = resolve; }));
+    await act(async () => fireEvent.press(check()));
+    await act(async () => jest.advanceTimersByTime(3000));
+    expect(readBotMailbox).toHaveBeenCalledTimes(1);
+    expect(readBotMailbox).toHaveBeenCalledWith(mac.bridgeId);
+    expect(screen.queryByText(/^Approved/)).toBeNull();
+    expect(screen.getByText(/^Inactive/)).toHaveTextContent(recovery);
+    expect(check()).toBeDisabled();
+
+    await act(async () => finishRead({ ...approved, mailbox: { ...approved.mailbox, grants: [] } }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh Test Mac' })).toBeEnabled());
+    expect(screen.getByText(/^Inactive/)).toHaveTextContent(recovery);
+    expect(screen.getByText(/^Last verified: Active/)).toBeTruthy();
+    expect(check()).toBeDisabled();
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+it('keeps a permission-denied request inactive until a new read confirms access', async () => {
+  mockConnections.mockReturnValue({ computers: [mac], isLoading: false });
+  const approved = approvedMailbox();
+  const denied = new ComputerBridgeError('Start sessions denied', 'permission_denied');
+  jest.mocked(readBotMailbox).mockResolvedValue(approved);
+  jest.mocked(requestBotWorkspaceStatus).mockRejectedValueOnce(denied);
+  const screen = screenForBots();
+  fireEvent.press(await screen.findByRole('button', { name: 'Frankie' }));
+  const check = () => screen.getByRole('button', { name: 'Check workspace status' });
+  jest.mocked(readBotMailbox).mockRejectedValueOnce(denied);
+  await act(async () => fireEvent.press(check()));
+  expect(await screen.findByText(/^Inactive/)).toHaveTextContent(/Check its permissions/);
+  expect(check()).toBeDisabled();
+  expect(screen.queryByText(/^Approved/)).toBeNull();
+
+  const refresh = () => screen.getByRole('button', { name: 'Refresh Test Mac' });
+  await waitFor(() => expect(refresh()).toBeEnabled());
+  fireEvent.press(refresh());
+  expect(await screen.findByText(/^Approved/)).toBeTruthy();
+  expect(check()).toBeEnabled();
 });
