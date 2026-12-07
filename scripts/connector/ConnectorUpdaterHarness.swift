@@ -98,17 +98,20 @@ struct ConnectorUpdaterHarness {
 
         try files.createDirectory(at: account, withIntermediateDirectories: false)
         let transaction = try ConnectorUpdater.createTransaction(in: account)
-        let helper = Process()
-        helper.executableURL = URL(fileURLWithPath: "/bin/sleep")
-        helper.arguments = ["30"]
-        helper.standardInput = transaction.lock
-        try helper.run()
-        try transaction.lock.close()
-        let removedLiveStage = ConnectorUpdater.cleanInterruptedInstalls(in: account)
-        helper.terminate()
-        helper.waitUntilExit()
-        precondition(!removedLiveStage)
-        precondition(ConnectorUpdater.cleanInterruptedInstalls(in: account))
+        do {
+            let helper = Process()
+            helper.executableURL = URL(fileURLWithPath: "/bin/sleep")
+            helper.arguments = ["30"]
+            helper.standardInput = transaction.lock
+            try helper.run()
+            defer {
+                helper.terminate()
+                helper.waitUntilExit()
+            }
+            try transaction.lock.close()
+            precondition(!ConnectorUpdater.cleanInterruptedInstalls(in: account), "Cleanup removed a live transaction")
+        }
+        precondition(ConnectorUpdater.cleanInterruptedInstalls(in: account), "Cleanup did not remove an unlocked transaction")
         precondition(!files.fileExists(atPath: transaction.directory.path))
         precondition(files.fileExists(atPath: source.path))
         print("PASS install preflight, personal copy policy, interruption cleanup and login-item target")

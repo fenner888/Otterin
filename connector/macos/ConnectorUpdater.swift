@@ -321,7 +321,11 @@ enum ConnectorUpdater {
     }
 
     private static func directoryEntryExists(_ url: URL) -> Bool {
-        fileStatus(url) != nil || errno != ENOENT
+        url.withUnsafeFileSystemRepresentation { path in
+            guard let path else { return true }
+            var info = stat()
+            return lstat(path, &info) == 0 || errno != ENOENT
+        }
     }
 
     private static func isDirectory(_ url: URL) -> Bool {
@@ -469,10 +473,14 @@ enum ConnectorUpdater {
                 (info.st_mode & 0o777) == 0o700, isDirectory(directory),
                 !directoryEntryExists(directory.appendingPathComponent(keepBackupName))
             else { continue }
-            let descriptor = open(directory.appendingPathComponent(lockName).path, O_RDWR | O_NOFOLLOW | O_NONBLOCK)
+            let (descriptor, openError): (Int32, Int32) = directory.appendingPathComponent(lockName).withUnsafeFileSystemRepresentation { path in
+                guard let path else { return (-1, EINVAL) }
+                let descriptor = open(path, O_RDWR | O_NOFOLLOW | O_NONBLOCK)
+                return (descriptor, descriptor == -1 ? errno : 0)
+            }
             if descriptor == -1 {
                 // A crash before the lock existed leaves only an empty directory.
-                guard errno == ENOENT, let created = try? directory.resourceValues(forKeys: [.creationDateKey]).creationDate,
+                guard openError == ENOENT, let created = try? directory.resourceValues(forKeys: [.creationDateKey]).creationDate,
                     Date().timeIntervalSince(created) > 60 else { continue }
                 if rmdir(directory.path) == 0 { interrupted = true }
                 continue
