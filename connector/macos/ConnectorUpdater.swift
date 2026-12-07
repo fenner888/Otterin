@@ -45,6 +45,10 @@ final class ConnectorUpdateRedirects: NSObject, URLSessionTaskDelegate, Sendable
 }
 
 enum ConnectorUpdater {
+    private struct GitHubErrorResponse: Decodable {
+        let message: String
+    }
+
     static let releaseAPI = URL(string: "https://api.github.com/repos/fenner888/Otterin/releases/latest")!
     static let helperArgument = "--apply-connector-update"
     static let failureArgument = "--connector-update-failed"
@@ -54,6 +58,47 @@ enum ConnectorUpdater {
     private static let downloadHosts = [
         "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com",
     ]
+
+    static func retryDate(for response: HTTPURLResponse, body: Data?, now: Date = Date()) -> Date? {
+        let remaining = response.value(forHTTPHeaderField: "X-RateLimit-Remaining")
+        let retryAfter = response.value(forHTTPHeaderField: "Retry-After")
+        guard response.statusCode == 429 ||
+            (response.statusCode == 403 && (remaining == "0" || retryAfter != nil || isRateLimitMessage(body)))
+        else { return nil }
+
+        var deadlines: [Date] = []
+        if let retryAfter {
+            if let seconds = Int(retryAfter), seconds >= 0 {
+                deadlines.append(now.addingTimeInterval(TimeInterval(seconds)))
+            } else {
+                let formatter = DateFormatter()
+                formatter.locale = Locale(identifier: "en_US_POSIX")
+                formatter.timeZone = TimeZone(secondsFromGMT: 0)
+                formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+                if let date = formatter.date(from: retryAfter) { deadlines.append(date) }
+            }
+        }
+        if remaining == "0" || (response.statusCode == 429 && remaining == nil),
+            let reset = response.value(forHTTPHeaderField: "X-RateLimit-Reset"),
+            let seconds = Int(reset) {
+            deadlines.append(Date(timeIntervalSince1970: TimeInterval(seconds)))
+        }
+        return deadlines.filter { $0 > now }.max() ?? now.addingTimeInterval(60)
+    }
+
+    private static func isRateLimitMessage(_ body: Data?) -> Bool {
+        guard let body, body.count <= 64_000,
+            let error = try? JSONDecoder().decode(GitHubErrorResponse.self, from: body)
+        else { return false }
+        return error.message.range(of: "rate limit", options: .caseInsensitive) != nil
+    }
+
+    static func waitToRetry(at date: Date) async throws {
+        while date > Date() {
+            try await Task.sleep(for: .seconds(min(date.timeIntervalSinceNow, 86_400)))
+        }
+        try Task.checkCancellation()
+    }
 
     static func versionParts(_ value: String) -> [Int]? {
         let parts = value.split(separator: ".", omittingEmptySubsequences: false)

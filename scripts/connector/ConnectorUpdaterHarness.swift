@@ -2,7 +2,8 @@ import Foundation
 
 @main
 struct ConnectorUpdaterHarness {
-    static func main() throws {
+    static func main() async throws {
+        try await checkRateLimitRetry()
         let tag = "connector-v0.1.19"
         let name = "Otterin-Connector-0.1.19-macos-arm64.dmg"
         let url = URL(string: "https://github.com/fenner888/Otterin/releases/tag/\(tag)")!
@@ -49,5 +50,40 @@ struct ConnectorUpdaterHarness {
         try Data("tampered".utf8).write(to: image)
         precondition((try? ConnectorUpdater.verifyChecksum(of: image, sidecar: sidecar)) == nil)
         print("PASS release selection, redirect policy, version comparison and SHA-256")
+    }
+
+    static func checkRateLimitRetry() async throws {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        func retryDate(_ status: Int, _ headers: [String: String] = [:], body: String? = nil) -> Date? {
+            let response = HTTPURLResponse(
+                url: ConnectorUpdater.releaseAPI, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers
+            )!
+            return ConnectorUpdater.retryDate(for: response, body: body.map { Data($0.utf8) }, now: now)
+        }
+
+        precondition(retryDate(403, ["x-ratelimit-remaining": "0", "x-ratelimit-reset": "1700000300"]) ==
+            now.addingTimeInterval(300))
+        precondition(retryDate(403, ["Retry-After": "90", "x-ratelimit-remaining": "12", "x-ratelimit-reset": "1700000300"]) ==
+            now.addingTimeInterval(90))
+        precondition(retryDate(429, ["Retry-After": "Tue, 14 Nov 2023 22:15:00 GMT"]) ==
+            now.addingTimeInterval(100))
+        precondition(retryDate(429, ["Retry-After": "90", "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1700000300"]) ==
+            now.addingTimeInterval(300))
+        precondition(retryDate(429) == now.addingTimeInterval(60))
+        precondition(retryDate(403, ["x-ratelimit-remaining": "0", "x-ratelimit-reset": "1699999999"]) ==
+            now.addingTimeInterval(60))
+        precondition(retryDate(403, ["x-ratelimit-remaining": "12"]) == nil)
+        precondition(retryDate(503, ["Retry-After": "20"]) == nil)
+
+        let secondaryLimit = #"{"message":"You have exceeded a secondary RATE LIMIT. Please wait a few minutes before you try again."}"#
+        let quotaRemaining = ["x-ratelimit-remaining": "12", "x-ratelimit-reset": "1700000300"]
+        precondition(retryDate(403, quotaRemaining, body: secondaryLimit) == now.addingTimeInterval(60))
+        precondition(retryDate(403, ["Retry-After": "90"], body: secondaryLimit) == now.addingTimeInterval(90))
+        precondition(retryDate(403, quotaRemaining, body: #"{"message":"Forbidden"}"#) == nil)
+
+        let retryAt = Date().addingTimeInterval(0.05)
+        try await ConnectorUpdater.waitToRetry(at: retryAt)
+        precondition(Date() >= retryAt)
+        print("PASS GitHub rate limits and delayed retry")
     }
 }
