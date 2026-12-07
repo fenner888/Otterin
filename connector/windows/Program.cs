@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Win32;
 using QRCoder;
+using Windows.Services.Store;
 
 namespace DevinX.Connector.Windows;
 
@@ -291,6 +292,7 @@ internal sealed class ConnectorForm : Form
     private const string StartupTaskId = "DevinXConnectorStartup";
     private const string StartupValueName = "DevinX Connector";
     private const string ReleasePage = "https://apps.microsoft.com/detail/9N52Z3FVMFH8";
+    private const string StorePackageFamily = "DevinXTools.DevinXConnector_vdtqrt4vd5wrc";
     private const string SetupGuide =
         "https://github.com/fenner888/Otterin/blob/main/docs/devinx-connector.md";
     private readonly Label statusLabel = new() { AutoSize = true, Font = new Font("Segoe UI", 18, FontStyle.Bold) };
@@ -319,7 +321,22 @@ internal sealed class ConnectorForm : Form
         WrapContents = false,
         Visible = false,
     };
+    private readonly Label mailboxNotice = new() { AutoSize = true };
+    private readonly FlowLayoutPanel mailboxPanel = new()
+    {
+        AutoSize = true,
+        FlowDirection = FlowDirection.TopDown,
+        WrapContents = false,
+    };
     private readonly Button releasesButton = new() { Text = "Open Microsoft Store", AutoSize = true };
+    private readonly Button checkUpdatesButton = new() { Text = "Check for updates", AutoSize = true };
+    private readonly Button installUpdateButton = new() { Text = "Install update", AutoSize = true, Visible = false };
+    private readonly Label updateStatusLabel = new()
+    {
+        AutoSize = true,
+        MaximumSize = new Size(520, 0),
+        ForeColor = Color.DimGray,
+    };
     private readonly Button helpButton = new() { Text = "Setup and uninstall help", AutoSize = true };
     private readonly NotifyIcon trayIcon = new() { Text = "Otterin Connector", Visible = true };
     private readonly SemaphoreSlim writeLock = new(1, 1);
@@ -328,6 +345,8 @@ internal sealed class ConnectorForm : Form
     private bool launchAtLoginInitializing = true;
     private bool buildingDeviceCards;
     private bool showingPairedNotice;
+    private StoreContext? storeContext;
+    private IReadOnlyList<StorePackageUpdate> availableUpdates = [];
 
     public ConnectorForm()
     {
@@ -360,7 +379,12 @@ internal sealed class ConnectorForm : Form
             Margin = new Padding(0, 14, 0, 0),
         };
         supportActions.Controls.Add(releasesButton);
+        supportActions.Controls.Add(checkUpdatesButton);
+        supportActions.Controls.Add(installUpdateButton);
         supportActions.Controls.Add(helpButton);
+        var usesStoreUpdates = IsStorePackage();
+        checkUpdatesButton.Visible = usesStoreUpdates;
+        releasesButton.Visible = !usesStoreUpdates;
 
         var content = new FlowLayoutPanel
         {
@@ -378,8 +402,13 @@ internal sealed class ConnectorForm : Form
         content.Controls.Add(regenerateButton);
         content.Controls.Add(devicesTitle);
         content.Controls.Add(devicesList);
+        content.Controls.Add(new Label { Text = "Bot mailbox", AutoSize = true, Margin = new Padding(0, 18, 0, 4) });
+        content.Controls.Add(MailboxButton("Refresh mailbox and workspaces", "mailbox_list"));
+        content.Controls.Add(mailboxNotice);
+        content.Controls.Add(mailboxPanel);
         content.Controls.Add(launchAtLogin);
         content.Controls.Add(supportActions);
+        content.Controls.Add(updateStatusLabel);
         Controls.Add(content);
 
         regenerateButton.Click += async (_, _) =>
@@ -390,6 +419,8 @@ internal sealed class ConnectorForm : Form
             await SendCommandAsync(new { version = 1, type = "regenerate" });
         };
         releasesButton.Click += (_, _) => OpenOfficialPage(ReleasePage);
+        checkUpdatesButton.Click += async (_, _) => await CheckForUpdatesAsync();
+        installUpdateButton.Click += async (_, _) => await InstallUpdateAsync();
         helpButton.Click += (_, _) => OpenOfficialPage(SetupGuide);
         launchAtLogin.CheckedChanged += async (_, _) => await HandleLaunchAtLoginChangedAsync();
         FormClosing += HandleFormClosing;
@@ -505,6 +536,16 @@ internal sealed class ConnectorForm : Form
             case "devices":
                 RenderDevices(connectorEvent.Devices ?? []);
                 break;
+            case "mailbox" when connectorEvent.Mailbox is not null:
+                RenderMailbox(connectorEvent.Mailbox);
+                break;
+            case "mailbox_audit":
+                if (connectorEvent.Action is "poll_failed" or "reply_failed")
+                    mailboxNotice.Text = "Check the mailbox token, organization, and Devin permissions.";
+                break;
+            case "error" when connectorEvent.Code == "mailbox_failed":
+                mailboxNotice.Text = "Could not update the Bot mailbox. Check the fields and try again.";
+                break;
             case "error":
                 if (connectorEvent.Code == "pairing_expired")
                 {
@@ -515,6 +556,99 @@ internal sealed class ConnectorForm : Form
                 SetStatus("Needs attention", ErrorCopy(connectorEvent.Code));
                 break;
         }
+    }
+
+    private Button MailboxButton(string label, string type)
+    {
+        var button = new Button { Text = label, AutoSize = true };
+        button.Click += async (_, _) => await SendCommandAsync(new { version = 1, type });
+        return button;
+    }
+
+    private void RenderMailbox(ConnectorMailbox mailbox)
+    {
+        mailboxNotice.Text = "";
+        while (mailboxPanel.Controls.Count > 0) mailboxPanel.Controls[0].Dispose();
+        mailboxPanel.Controls.Add(new Label { Text = mailbox.Configured ? "Enabled" : "Off", AutoSize = true });
+        var orgId = new TextBox { Width = 380, PlaceholderText = "Devin organization ID", AccessibleName = "Devin organization ID" };
+        var pat = new TextBox { Width = 380, UseSystemPasswordChar = true, AccessibleName = "Devin personal access token" };
+        var phone = new CheckBox { Text = "Allow paired iPhones to manage grants", AutoSize = true, Checked = mailbox.PhoneManagement };
+        var save = new Button { Text = "Save mailbox configuration", AutoSize = true };
+        save.Click += async (_, _) =>
+        {
+            var credentials = new { orgId = orgId.Text.Trim(), pat = pat.Text, phoneManagement = phone.Checked };
+            pat.Clear();
+            await SendCommandAsync(new { version = 1, type = "mailbox_configure", credentials });
+        };
+        mailboxPanel.Controls.Add(orgId);
+        mailboxPanel.Controls.Add(new Label { Text = "Devin personal access token", AutoSize = true });
+        mailboxPanel.Controls.Add(pat);
+        mailboxPanel.Controls.Add(phone);
+        mailboxPanel.Controls.Add(save);
+        if (!mailbox.Configured) return;
+        var disconnect = new Button { Text = "Disconnect mailbox", AutoSize = true };
+        disconnect.Click += async (_, _) =>
+        {
+            if (MessageBox.Show(this, "Disconnect mailbox and clear all grants?", "Bot mailbox", MessageBoxButtons.YesNo) == DialogResult.Yes)
+                await SendCommandAsync(new { version = 1, type = "mailbox_disconnect" });
+        };
+        mailboxPanel.Controls.Add(disconnect);
+        mailboxPanel.Controls.Add(new TextBox { Text = mailbox.Tag, ReadOnly = true, Width = 380, AccessibleName = "Mailbox tag" });
+        foreach (var grant in mailbox.Grants)
+        {
+            var scope = mailbox.Workspaces.FirstOrDefault(item => item.Id == grant.WorkspaceId)?.Name ?? "Workspace unavailable";
+            var actions = string.Join(", ", new[] { grant.Status ? "Read status" : "", grant.Start ? "Request starts" : "" }.Where(action => action.Length > 0));
+            mailboxPanel.Controls.Add(new Label
+            {
+                Text = $"{grant.BotId}\n{grant.UserId}\n{grant.CloudSessionId}\n{scope} · {actions}\nExpires {DateTimeOffset.FromUnixTimeMilliseconds(grant.ExpiresAt).LocalDateTime:g}",
+                AutoSize = true,
+                MaximumSize = new Size(490, 0),
+            });
+            mailboxPanel.Controls.Add(new TextBox { Text = grant.WorkspaceId, ReadOnly = true, Width = 440, AccessibleName = "Granted workspace ID" });
+            var revoke = new Button { Text = "Revoke grant", AutoSize = true };
+            revoke.Click += async (_, _) => await SendCommandAsync(new { version = 1, type = "mailbox_revoke", userId = grant.UserId });
+            mailboxPanel.Controls.Add(revoke);
+        }
+        var botId = new TextBox { Width = 380, PlaceholderText = "Bot ID", AccessibleName = "Bot ID" };
+        var userId = new TextBox { Width = 380, PlaceholderText = "Devin creator user ID", AccessibleName = "Devin creator user ID" };
+        var session = new TextBox { Width = 380, PlaceholderText = "Cloud session ID", AccessibleName = "Cloud session ID" };
+        var workspaces = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 380, AccessibleName = "Workspace" };
+        var workspaceId = new TextBox { ReadOnly = true, Width = 440, AccessibleName = "Selected workspace ID" };
+        foreach (var workspace in mailbox.Workspaces) workspaces.Items.Add(workspace);
+        workspaces.SelectedIndexChanged += (_, _) => workspaceId.Text = (workspaces.SelectedItem as MailboxWorkspace)?.Id ?? "";
+        var status = new CheckBox { Text = "Read workspace status", AutoSize = true, Checked = true };
+        var start = new CheckBox { Text = "Request starts (iPhone approval required)", AutoSize = true };
+        var days = new NumericUpDown { Minimum = 1, Maximum = 30, Value = 1, AccessibleName = "Expires in days" };
+        var grantButton = new Button { Text = "Save grant", AutoSize = true };
+        grantButton.Click += async (_, _) =>
+        {
+            if (workspaces.SelectedItem is not MailboxWorkspace workspace || (!status.Checked && !start.Checked))
+            {
+                mailboxNotice.Text = "Choose a workspace and at least one action.";
+                return;
+            }
+            await SendCommandAsync(new
+            {
+                version = 1,
+                type = "mailbox_grant",
+                grant = new
+                {
+                    botId = botId.Text.Trim(), userId = userId.Text.Trim(), cloudSessionId = session.Text.Trim(),
+                    workspaceId = workspace.Id, status = status.Checked, start = start.Checked,
+                    expiresAt = DateTimeOffset.UtcNow.AddDays((double)days.Value).ToUnixTimeMilliseconds(),
+                },
+            });
+        };
+        mailboxPanel.Controls.Add(botId);
+        mailboxPanel.Controls.Add(userId);
+        mailboxPanel.Controls.Add(session);
+        mailboxPanel.Controls.Add(workspaces);
+        mailboxPanel.Controls.Add(workspaceId);
+        mailboxPanel.Controls.Add(status);
+        mailboxPanel.Controls.Add(start);
+        mailboxPanel.Controls.Add(new Label { Text = "Expires in days", AutoSize = true });
+        mailboxPanel.Controls.Add(days);
+        mailboxPanel.Controls.Add(grantButton);
     }
 
     private void RenderQr(string payload)
@@ -815,6 +949,84 @@ internal sealed class ConnectorForm : Form
         }
     }
 
+    private StoreContext GetStoreContext()
+    {
+        if (!IsStorePackage()) throw new InvalidOperationException();
+        if (storeContext is not null) return storeContext;
+        var context = StoreContext.GetDefault();
+        global::WinRT.Interop.InitializeWithWindow.Initialize(context, Handle);
+        storeContext = context;
+        return context;
+    }
+
+    private async Task CheckForUpdatesAsync()
+    {
+        checkUpdatesButton.Enabled = false;
+        installUpdateButton.Visible = false;
+        releasesButton.Visible = false;
+        availableUpdates = [];
+        updateStatusLabel.Text = "Checking for updates…";
+        try
+        {
+            availableUpdates = await GetStoreContext().GetAppAndOptionalStorePackageUpdatesAsync();
+            installUpdateButton.Visible = availableUpdates.Count > 0;
+            updateStatusLabel.Text = installUpdateButton.Visible
+                ? "An update is available from Microsoft Store."
+                : "You are up to date.";
+        }
+        catch
+        {
+            updateStatusLabel.Text = "Could not check for updates. Try again or open Microsoft Store.";
+            releasesButton.Visible = true;
+        }
+        finally
+        {
+            checkUpdatesButton.Enabled = true;
+        }
+    }
+
+    private async Task InstallUpdateAsync()
+    {
+        if (availableUpdates.Count == 0) return;
+        checkUpdatesButton.Enabled = false;
+        installUpdateButton.Enabled = false;
+        releasesButton.Visible = false;
+        updateStatusLabel.Text = "Installing update through Microsoft Store…";
+        try
+        {
+            var result = await GetStoreContext().RequestDownloadAndInstallStorePackageUpdatesAsync(availableUpdates);
+            if (result.OverallState == StorePackageUpdateState.Completed)
+            {
+                availableUpdates = [];
+                installUpdateButton.Visible = false;
+                updateStatusLabel.Text = "Update installed. Reopen Otterin Connector if Microsoft Store closes it.";
+                return;
+            }
+            ShowStoreInstallFallback();
+        }
+        catch
+        {
+            ShowStoreInstallFallback();
+        }
+        finally
+        {
+            checkUpdatesButton.Enabled = true;
+            installUpdateButton.Enabled = true;
+        }
+    }
+
+    private void ShowStoreInstallFallback()
+    {
+        updateStatusLabel.Text = "The update did not complete. Try again or open Microsoft Store.";
+        releasesButton.Visible = true;
+    }
+
+    private static bool IsStorePackage()
+    {
+        return IsPackaged() &&
+            global::Windows.ApplicationModel.Package.Current.Id.FamilyName == StorePackageFamily;
+    }
+
     private async Task HandleLaunchAtLoginChangedAsync()
     {
         if (launchAtLoginInitializing) return;
@@ -918,6 +1130,35 @@ internal sealed class ConnectorEvent
     [JsonPropertyName("deviceName")] public string? DeviceName { get; init; }
     [JsonPropertyName("devices")] public List<ConnectorDevice>? Devices { get; init; }
     [JsonPropertyName("code")] public string? Code { get; init; }
+    [JsonPropertyName("mailbox")] public ConnectorMailbox? Mailbox { get; init; }
+    [JsonPropertyName("action")] public string? Action { get; init; }
+}
+
+internal sealed class ConnectorMailbox
+{
+    [JsonPropertyName("configured")] public bool Configured { get; init; }
+    [JsonPropertyName("phoneManagement")] public bool PhoneManagement { get; init; }
+    [JsonPropertyName("tag")] public required string Tag { get; init; }
+    [JsonPropertyName("workspaces")] public List<MailboxWorkspace> Workspaces { get; init; } = [];
+    [JsonPropertyName("grants")] public List<MailboxGrant> Grants { get; init; } = [];
+}
+
+internal sealed class MailboxWorkspace
+{
+    [JsonPropertyName("id")] public required string Id { get; init; }
+    [JsonPropertyName("name")] public required string Name { get; init; }
+    public override string ToString() => $"{Name} · {Id[^8..]}";
+}
+
+internal sealed class MailboxGrant
+{
+    [JsonPropertyName("botId")] public required string BotId { get; init; }
+    [JsonPropertyName("userId")] public required string UserId { get; init; }
+    [JsonPropertyName("cloudSessionId")] public required string CloudSessionId { get; init; }
+    [JsonPropertyName("workspaceId")] public required string WorkspaceId { get; init; }
+    [JsonPropertyName("status")] public bool Status { get; init; }
+    [JsonPropertyName("start")] public bool Start { get; init; }
+    [JsonPropertyName("expiresAt")] public long ExpiresAt { get; init; }
 }
 
 internal sealed class ConnectorDevice

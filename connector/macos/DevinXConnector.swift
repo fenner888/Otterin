@@ -8,17 +8,6 @@ import SwiftUI
 private let ipcVersion = 1
 private let keychainService = "com.devinx.desktop-bridge"
 private let keychainAccount = "bridge-state-v1"
-private let connectorReleaseApi = URL(string: "https://api.github.com/repos/fenner888/Devinx/releases/latest")!
-
-private struct ConnectorRelease: Decodable, Equatable, Sendable {
-    let tagName: String
-    let htmlUrl: String
-
-    enum CodingKeys: String, CodingKey {
-        case tagName = "tag_name"
-        case htmlUrl = "html_url"
-    }
-}
 
 private struct ConnectorDevice: Decodable, Identifiable {
     let deviceId: String
@@ -30,6 +19,30 @@ private struct ConnectorDevice: Decodable, Identifiable {
     let allowSessionCreate: Bool
     let allowSessionAutoApprove: Bool?
     var id: String { deviceId }
+}
+
+private struct MailboxWorkspace: Decodable, Identifiable {
+    let id: String
+    let name: String
+}
+
+private struct MailboxGrant: Decodable, Identifiable {
+    let botId: String
+    let userId: String
+    let cloudSessionId: String
+    let workspaceId: String
+    let expiresAt: Double
+    let status: Bool
+    let start: Bool
+    var id: String { userId }
+}
+
+private struct ConnectorMailbox: Decodable {
+    let configured: Bool
+    let phoneManagement: Bool
+    let tag: String
+    let workspaces: [MailboxWorkspace]
+    let grants: [MailboxGrant]
 }
 
 private struct ConnectorEvent: Decodable {
@@ -48,6 +61,8 @@ private struct ConnectorEvent: Decodable {
     let phase: String?
     let status: Int?
     let devices: [ConnectorDevice]?
+    let mailbox: ConnectorMailbox?
+    let action: String?
 }
 
 private enum ConnectorStatus: Equatable {
@@ -95,10 +110,15 @@ private final class ConnectorModel: ObservableObject {
     @Published var launchAtLogin = false
     @Published var pairingDiagnostic: String?
     @Published var devices: [ConnectorDevice] = []
+    @Published var mailbox: ConnectorMailbox?
+    @Published var mailboxNotice: String?
     @Published var showingUninstallConfirmation = false
     @Published var availableUpdate: ConnectorRelease?
     @Published var isCheckingUpdate = false
     @Published var updateCheckMessage: String?
+    @Published var isInstallingUpdate = false
+    @Published var updateInstallFailed = CommandLine.arguments.contains(ConnectorUpdater.failureArgument)
+    @Published var updateInstallMessage: String?
 
     private let runtime = ConnectorProcessSupervisor()
     private var outputBuffer = Data()
@@ -130,11 +150,11 @@ private final class ConnectorModel: ObservableObject {
     }
 
     func checkForUpdate() {
-        guard !isCheckingUpdate else { return }
+        guard !isCheckingUpdate, !isInstallingUpdate else { return }
         isCheckingUpdate = true
         updateCheckMessage = nil
         let installedVersion = currentVersion
-        var request = URLRequest(url: connectorReleaseApi)
+        var request = URLRequest(url: ConnectorUpdater.releaseAPI)
         request.timeoutInterval = 10
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
@@ -146,69 +166,67 @@ private final class ConnectorModel: ObservableObject {
                 http.statusCode == 200,
                 data.count <= 64_000,
                 let release = try? JSONDecoder().decode(ConnectorRelease.self, from: data),
-                let releaseVersion = Self.version(from: release.tagName),
-                let currentParts = Self.versionParts(installedVersion),
-                Self.isOfficialReleaseUrl(release.htmlUrl)
+                let releaseVersion = ConnectorUpdater.releaseVersion(release),
+                ConnectorUpdater.versionParts(installedVersion) != nil
             else {
                 Task { @MainActor in
                     self?.isCheckingUpdate = false
+                    self?.availableUpdate = nil
                     self?.updateCheckMessage = "Could not check for updates. Check your connection and try again."
                 }
                 return
             }
-            let newer = Self.isNewer(releaseVersion, than: currentParts)
+            let newer = ConnectorUpdater.isNewer(releaseVersion, than: installedVersion)
             Task { @MainActor in
                 self?.isCheckingUpdate = false
                 self?.availableUpdate = newer ? release : nil
                 self?.updateCheckMessage = newer
-                    ? "An update is available. Download and install it on this Mac."
+                    ? "An update is available."
                     : "You are up to date."
             }
         }.resume()
     }
 
     func openAvailableUpdate() {
-        guard
-            let value = availableUpdate?.htmlUrl,
-            Self.isOfficialReleaseUrl(value),
-            let url = URL(string: value)
-        else { return }
+        let url = availableUpdate?.htmlUrl ?? URL(string: "https://github.com/fenner888/Otterin/releases/latest")!
         NSWorkspace.shared.open(url)
     }
 
-    nonisolated private static func version(from tag: String) -> [Int]? {
-        guard tag.hasPrefix("connector-v") else { return nil }
-        return versionParts(String(tag.dropFirst("connector-v".count)))
-    }
-
-    nonisolated private static func versionParts(_ value: String) -> [Int]? {
-        let parts = value.split(separator: ".", omittingEmptySubsequences: false)
-        guard parts.count == 3 else { return nil }
-        let numbers = parts.compactMap { Int($0) }
-        guard numbers.count == 3, numbers.allSatisfy({ $0 >= 0 }) else { return nil }
-        return numbers
-    }
-
-    nonisolated private static func isNewer(_ candidate: [Int], than current: [Int]) -> Bool {
-        for index in 0..<3 where candidate[index] != current[index] {
-            return candidate[index] > current[index]
+    func installUpdate() {
+        guard !isCheckingUpdate, !isInstallingUpdate, !uninstalling,
+            let release = availableUpdate,
+            let version = ConnectorUpdater.releaseVersion(release),
+            ConnectorUpdater.isNewer(version, than: currentVersion)
+        else { return }
+        isInstallingUpdate = true
+        updateInstallFailed = false
+        updateInstallMessage = "Downloading update…"
+        Task {
+            do {
+                let assets = try ConnectorUpdater.assets(for: release)
+                let workspace = try ConnectorUpdater.privateDirectory(in: FileManager.default.temporaryDirectory)
+                defer { try? FileManager.default.removeItem(at: workspace) }
+                let checksum = try await ConnectorUpdater.download(assets.checksum, into: workspace)
+                let dmg = try await ConnectorUpdater.download(assets.dmg, into: workspace)
+                updateInstallMessage = "Verifying and preparing update…"
+                let staging = try await Task.detached {
+                    try ConnectorUpdater.prepare(dmg: dmg, checksum: checksum, workspace: workspace, version: version)
+                }.value
+                try? FileManager.default.removeItem(at: workspace)
+                do {
+                    try ConnectorUpdater.launchHelper(staging: staging, version: version)
+                } catch {
+                    try? FileManager.default.removeItem(at: staging)
+                    throw error
+                }
+                updateInstallMessage = "Restarting Otterin Connector…"
+                NSApplication.shared.terminate(nil)
+            } catch {
+                isInstallingUpdate = false
+                updateInstallFailed = true
+                updateInstallMessage = nil
+            }
         }
-        return false
-    }
-
-    nonisolated private static func isOfficialReleaseUrl(_ value: String) -> Bool {
-        guard let components = URLComponents(string: value) else { return false }
-        let officialReleasePathPrefixes = [
-            "/fenner888/Devinx/releases/",
-            "/fenner888/Otterin/releases/",
-        ]
-        return components.scheme == "https" &&
-            components.host == "github.com" &&
-            officialReleasePathPrefixes.contains { components.path.hasPrefix($0) } &&
-            components.user == nil &&
-            components.password == nil &&
-            components.query == nil &&
-            components.fragment == nil
     }
 
     func start() {
@@ -304,6 +322,14 @@ private final class ConnectorModel: ObservableObject {
         }
     }
 
+    func mailboxCommand(_ type: String, _ fields: [String: Any] = [:]) {
+        mailboxNotice = nil
+        var command = fields
+        command["version"] = ipcVersion
+        command["type"] = type
+        send(command)
+    }
+
     func setLaunchAtLogin(_ enabled: Bool) {
         do {
             if enabled {
@@ -319,7 +345,7 @@ private final class ConnectorModel: ObservableObject {
     }
 
     func uninstall() {
-        guard !uninstalling else { return }
+        guard !uninstalling, !isInstallingUpdate else { return }
         uninstalling = true
         protectedStateRemovalConfirmed = false
         status = .uninstalling
@@ -483,7 +509,18 @@ private final class ConnectorModel: ObservableObject {
                 if $0.pairedAt != $1.pairedAt { return $0.pairedAt > $1.pairedAt }
                 return $0.deviceId > $1.deviceId
             }
+        case "mailbox":
+            mailbox = event.mailbox
+            mailboxNotice = nil
+        case "mailbox_audit":
+            if event.action == "poll_failed" || event.action == "reply_failed" {
+                mailboxNotice = "Check the mailbox token, organization, and Devin permissions."
+            }
         case "error":
+            if event.code == "mailbox_failed" {
+                mailboxNotice = "Could not update the Bot mailbox. Check the fields and try again."
+                return
+            }
             if event.code == "pairing_expired" {
                 clearPairingCode()
                 pendingPairingId = nil
@@ -592,6 +629,88 @@ private struct StatusRow: View {
     }
 }
 
+private struct MailboxView: View {
+    @ObservedObject var model: ConnectorModel
+    @State private var pat = ""
+    @State private var orgId = ""
+    @State private var phoneManagement = false
+    @State private var botId = ""
+    @State private var userId = ""
+    @State private var cloudSessionId = ""
+    @State private var workspaceId = ""
+    @State private var days = 1
+    @State private var status = true
+    @State private var start = false
+    @State private var disconnecting = false
+
+    var body: some View {
+        GroupBox("Bot mailbox") {
+            VStack(alignment: .leading, spacing: 8) {
+                Button("Refresh mailbox and workspaces") { model.mailboxCommand("mailbox_list") }
+                if let mailbox = model.mailbox {
+                    Text(mailbox.configured ? "Enabled" : "Off")
+                    TextField("Devin organization ID", text: $orgId)
+                    SecureField("Devin personal access token", text: $pat)
+                    Toggle("Allow paired iPhones to manage grants", isOn: $phoneManagement)
+                    Button("Save mailbox configuration") {
+                        model.mailboxCommand("mailbox_configure", ["credentials": [
+                            "orgId": orgId, "pat": pat, "phoneManagement": phoneManagement
+                        ]])
+                        pat = ""
+                    }
+                    .disabled(pat.isEmpty || orgId.isEmpty)
+                    if mailbox.configured {
+                        Button("Disconnect mailbox", role: .destructive) { disconnecting = true }
+                            .confirmationDialog("Disconnect mailbox and clear all grants?", isPresented: $disconnecting) {
+                                Button("Disconnect", role: .destructive) { model.mailboxCommand("mailbox_disconnect") }
+                            }
+                        Text("Mailbox tag: \(mailbox.tag)").textSelection(.enabled)
+                        ForEach(mailbox.grants) { grant in
+                            VStack(alignment: .leading) {
+                                Text(grant.botId).font(.headline)
+                                Text("\(grant.userId) · \(grant.cloudSessionId)").textSelection(.enabled)
+                                Text(mailbox.workspaces.first { $0.id == grant.workspaceId }?.name ?? "Workspace unavailable")
+                                Text(grant.workspaceId).font(.caption).textSelection(.enabled)
+                                Text([grant.status ? "Read status" : nil, grant.start ? "Request starts" : nil].compactMap { $0 }.joined(separator: ", "))
+                                Text(Date(timeIntervalSince1970: grant.expiresAt / 1_000), style: .date)
+                                Button("Revoke grant", role: .destructive) {
+                                    model.mailboxCommand("mailbox_revoke", ["userId": grant.userId])
+                                }
+                            }
+                        }
+                        Divider()
+                        TextField("Bot ID", text: $botId)
+                        TextField("Devin creator user ID", text: $userId)
+                        TextField("Cloud session ID", text: $cloudSessionId)
+                        Picker("Workspace", selection: $workspaceId) {
+                            Text("Choose a workspace").tag("")
+                            ForEach(mailbox.workspaces) { workspace in
+                                Text("\(workspace.name) · \(workspace.id.suffix(8))").tag(workspace.id)
+                            }
+                        }
+                        if !workspaceId.isEmpty { Text(workspaceId).font(.caption).textSelection(.enabled) }
+                        Toggle("Read workspace status", isOn: $status)
+                        Toggle("Request starts (iPhone approval required)", isOn: $start)
+                        Stepper("Expires in \(days) day(s)", value: $days, in: 1...30)
+                        Button("Save grant") {
+                            model.mailboxCommand("mailbox_grant", ["grant": [
+                                "botId": botId, "userId": userId, "cloudSessionId": cloudSessionId,
+                                "workspaceId": workspaceId, "status": status, "start": start,
+                                "expiresAt": Int64(Date().timeIntervalSince1970 * 1_000) + Int64(days) * 86_400_000
+                            ]])
+                        }
+                        .disabled(botId.isEmpty || userId.isEmpty || cloudSessionId.isEmpty || workspaceId.isEmpty || (!status && !start))
+                    }
+                }
+                if let notice = model.mailboxNotice { Text(notice).foregroundStyle(.secondary) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(6)
+        }
+        .onChange(of: model.mailbox?.phoneManagement) { value in phoneManagement = value ?? false }
+    }
+}
+
 private struct ConnectorView: View {
     @ObservedObject var model: ConnectorModel
     @State private var showingOlderDevicesConfirmation = false
@@ -636,11 +755,20 @@ private struct ConnectorView: View {
                             Button(model.isCheckingUpdate ? "Checking…" : "Check for updates") {
                                 model.checkForUpdate()
                             }
-                            .disabled(model.isCheckingUpdate)
+                            .disabled(model.isCheckingUpdate || model.isInstallingUpdate)
                             .accessibilityLabel("Check for Otterin Connector updates")
                         }
                         if let message = model.updateCheckMessage {
                             Text(message).font(.caption).foregroundStyle(.secondary)
+                        }
+                        if let message = model.updateInstallMessage {
+                            Text(message).font(.caption).foregroundStyle(.secondary)
+                        }
+                        if model.updateInstallFailed {
+                            Text("Could not install the update. Try again or install it from the official release page.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Button("Open release page") { model.openAvailableUpdate() }
                         }
                     }
                     .padding(6)
@@ -653,18 +781,13 @@ private struct ConnectorView: View {
                                 .foregroundStyle(.blue)
                             VStack(alignment: .leading, spacing: 3) {
                                 Text("Update available").font(.headline)
-                                Text("This update does not install automatically. Download the DMG, choose Quit Otterin Connector from the menu-bar menu, then drag Otterin Connector into Applications and choose Replace. Reopen Otterin Connector. Your pairing is kept.")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Text("Closing this window does not quit Connector. Updating the iPhone app does not update Connector.")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Text("\(update.tagName) is available from the official Otterin release page.")
+                                Text("\(update.tagName) will be verified and installed on this Mac. Connector will restart. Your pairing is kept.")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Button("Download update") { model.openAvailableUpdate() }
+                            Button("Install update") { model.installUpdate() }
+                                .disabled(model.isCheckingUpdate || model.isInstallingUpdate)
                         }
                         .padding(6)
                     }
@@ -814,6 +937,8 @@ private struct ConnectorView: View {
                     }
                 }
 
+                MailboxView(model: model)
+
                 Toggle("Open Otterin Connector when I log in", isOn: Binding(
                     get: { model.launchAtLogin },
                     set: { model.setLaunchAtLogin($0) }
@@ -832,6 +957,7 @@ private struct ConnectorView: View {
                 Button("Uninstall Otterin Connector", role: .destructive) {
                     model.showingUninstallConfirmation = true
                 }
+                .disabled(model.isInstallingUpdate)
                 .disabled(model.status == .uninstalling)
                 .alert(
                     "Uninstall Otterin Connector?",
@@ -964,6 +1090,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 private enum DevinXConnectorApplication {
     @MainActor
     static func main() {
+        if CommandLine.arguments.dropFirst().first == ConnectorUpdater.helperArgument {
+            ConnectorUpdater.apply(arguments: Array(CommandLine.arguments.dropFirst(2)))
+            return
+        }
         let application = NSApplication.shared
         application.setActivationPolicy(.regular)
         let delegate = AppDelegate()

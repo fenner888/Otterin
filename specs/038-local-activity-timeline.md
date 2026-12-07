@@ -101,7 +101,7 @@ into the returned `messages` array (clamped to `messages.length`).
 
 ## SQLite mapping
 
-Same read-only transaction as the minimized history load (schema v16–19):
+Same read-only transaction as the minimized history load (schema v16–21):
 
 Schemas 18/19 add auxiliary tool-call metadata and an FTS5 search table with triggers; neither changes the queried session or message-node columns.
 
@@ -114,7 +114,7 @@ Schemas 18/19 add auxiliary tool-call metadata and an FTS5 search table with tri
   else `metadata.extensions['chisel/tool_call_content'][id]`, else a
   synthesized `{title, kind, rawInput}` from name + arguments.
 - `tool_call_state` is an **optional table** (present in reviewed schemas
-  16–19, absent from minimal fixtures); when missing, the extension/synthesized
+  16–21, absent from minimal fixtures); when missing, the extension/synthesized
   fallbacks are used.
 - `role:'tool'` nodes resolve calls: `chisel/tool_result_meta.success===false`
   → `failed`, else `completed`; node `content` becomes the output text;

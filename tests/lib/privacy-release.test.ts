@@ -79,7 +79,7 @@ describe('release privacy configuration', () => {
     expect(privacyScreen).toContain('Paired-device keys stay in the system Keychain');
     expect(privacyScreen).not.toContain('prompt templates');
     expect(privacyScreen).toContain('Cloud access is off by default.');
-    expect(privacyScreen).toContain('No Local session content is sent.');
+    expect(privacyScreen).toContain('no transcript, diff, or files are uploaded');
     expect(privacyScreen).not.toMatch(/Devin Cloud|Devin API|api\.devin\.ai|official Devin MCP/i);
   });
 

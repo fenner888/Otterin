@@ -215,9 +215,9 @@ describe('read-only Devin session store', () => {
     await store.stop();
   });
 
-  it('fails closed for an unreviewed schema version', async () => {
+  it.each([15, 22])('fails closed for unreviewed schema version %i', async (version) => {
     const databasePath = join(directory, 'sessions.db');
-    const database = createFixture(databasePath, 20);
+    const database = createFixture(databasePath, version);
     database.close();
     await chmod(databasePath, 0o600);
 
@@ -225,6 +225,21 @@ describe('read-only Devin session store', () => {
       'schema is not supported',
     );
   });
+
+  it.each(['DROP TABLE message_nodes', 'ALTER TABLE sessions DROP COLUMN hidden'])(
+    'fails closed for a reviewed schema missing required structure: %s',
+    async (migration) => {
+      const databasePath = join(directory, 'sessions.db');
+      const database = createFixture(databasePath, 21);
+      database.exec(migration);
+      database.close();
+      await chmod(databasePath, 0o600);
+
+      await expect(new DevinSessionStore({ databasePath }).start()).rejects.toThrow(
+        'schema is not supported',
+      );
+    },
+  );
 
   it.each([16, 17, 18, 19])(
     'lists only visible, recently observed local workspaces and models on schema %i',
@@ -337,6 +352,58 @@ describe('read-only Devin session store', () => {
 
     expect(await readFile(databasePath)).toEqual(before);
   });
+
+  it.each([20, 21])(
+    'reads history and create options without touching schema %i auxiliary tables',
+    async (version) => {
+      const databasePath = join(directory, 'sessions.db');
+      const database = createSchema19Fixture(databasePath);
+      database.exec(`
+        CREATE TABLE live_row_times (
+          session_id TEXT NOT NULL,
+          row_key TEXT NOT NULL,
+          started_at TEXT NOT NULL,
+          PRIMARY KEY(session_id, row_key)
+        );
+        INSERT INTO refinery_schema_history(version) VALUES (20);
+      `);
+      if (version === 21) {
+        database.exec(`
+          CREATE TABLE session_window_tools (
+            session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+            window_tools_json TEXT NOT NULL
+          );
+          INSERT INTO refinery_schema_history(version) VALUES (21);
+        `);
+      }
+      database
+        .prepare('INSERT INTO sessions(id, working_directory, main_chain_id) VALUES (?, ?, ?)')
+        .run('reviewed-session', '/Users/example/workspace', 1);
+      insertNode(database, {
+        sessionId: 'reviewed-session',
+        nodeId: 1,
+        role: 'assistant',
+        content: 'Reviewed main-chain history.',
+      });
+      database.close();
+      await chmod(databasePath, 0o600);
+      const before = await readFile(databasePath);
+
+      const store = new DevinSessionStore({ databasePath });
+      await store.start();
+      await expect(store.listCreateOptions()).resolves.toEqual({
+        workspaces: [{ path: '/Users/example/workspace' }],
+        models: [{ id: 'adaptive' }],
+      });
+      await expect(store.loadSession('reviewed-session')).resolves.toMatchObject({
+        messages: [{ source: 'devin', text: 'Reviewed main-chain history.' }],
+        truncated: false,
+      });
+      await store.stop();
+
+      expect(await readFile(databasePath)).toEqual(before);
+    },
+  );
 
   it('ignores an empty historical model without blocking workspaces or minimized history', async () => {
     const databasePath = join(directory, 'sessions.db');

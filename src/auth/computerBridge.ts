@@ -1,6 +1,12 @@
 import { z } from 'zod';
 
 import { statusLabels } from '@theme/tokens';
+import {
+  mailboxPhoneCommandSchema,
+  mailboxPhoneStateSchema,
+  type MailboxPhoneCommand,
+  type MailboxPhoneState,
+} from '../../bridge/src/bot-mailbox-schema';
 import { canonicalJson } from './canonicalJson';
 import {
   createRequestIdentity,
@@ -92,6 +98,7 @@ const bridgeMethodSchema = z.enum([
   'bridge.platform',
   'bridge.version',
   'device.revoke',
+  'bot.mailbox',
   'session.list',
   'session.load',
   'session.activity',
@@ -617,6 +624,7 @@ const permissionByMethod = {
   'bridge.platform': 'bridge:health',
   'bridge.version': 'bridge:health',
   'device.revoke': 'bridge:health',
+  'bot.mailbox': 'session:create',
   'session.list': 'session:metadata:read',
   'session.load': 'session:content:read',
   'session.activity': 'session:content:read',
@@ -636,6 +644,7 @@ function bodyForMethod(method: SupportedMethod, input: unknown): object {
   if (method === 'bridge.platform') return bridgePlatformBodySchema.parse(input);
   if (method === 'bridge.version') return bridgeVersionBodySchema.parse(input);
   if (method === 'device.revoke') return deviceRevokeBodySchema.parse(input);
+  if (method === 'bot.mailbox') return mailboxPhoneCommandSchema.parse(input);
   if (method === 'session.list') return sessionListBodySchema.parse(input);
   if (method === 'session.load') return sessionLoadBodySchema.parse(input);
   if (method === 'session.activity') return sessionActivityBodySchema.parse(input);
@@ -1112,6 +1121,18 @@ async function requestSessionCreate(
     );
   }
   return { sessionId: result.data.sessionId };
+}
+
+export async function requestBotMailbox(
+  bridgeId: string,
+  command: MailboxPhoneCommand,
+): Promise<MailboxPhoneState> {
+  const credential = (await validatedComputerRegistry()).find((item) => item.bridgeId === bridgeId);
+  if (!credential || isScreenshotFixtureMode()) {
+    throw new ComputerBridgeError('This computer is not paired.', 'not_paired');
+  }
+  const response = await requestComputer(credential, 'bot.mailbox', command);
+  return mailboxPhoneStateSchema.parse(response.body);
 }
 
 export interface ComputerBridgeConnection {

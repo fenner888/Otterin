@@ -42,19 +42,22 @@ npm run connector:build:macos
 Generated artifacts are ignored under `artifacts/connector/` so Expo OTA exports cannot delete the desktop bundle:
 
 - `Otterin Connector.app`
-- `Otterin-Connector-0.1.18-macos-<architecture>.dmg`
+- `Otterin-Connector-0.1.19-macos-<architecture>.dmg`
 - the matching `.sha256` file
 
 The local development build is ad-hoc signed. It is suitable for development and real-device validation on the build Mac, but it is not a public release. Public artifacts require a Developer ID signature, hardened runtime verification, notarization, stapling, provenance, and clean-machine Gatekeeper validation.
 
 ## Update and uninstall
 
-The macOS v1 update path is an explicit signed-DMG replacement. Connector checks the public
-official GitHub release feed and shows **Update available** when it validates a newer release tag
-and official release URL. The user still chooses when to open the release page, quit Connector,
-open the newer signed DMG, and replace the existing app in Applications. The stable Developer ID
-identity preserves Connector's Keychain access across legitimate replacements. Otterin never
-silently downloads or executes Connector updates.
+On an updater-capable Mac installation, open Otterin Connector and click **Check for updates**.
+When **Update available** appears, click **Install update**. Connector verifies the official
+signed DMG, replaces the app, and reopens it without changing pairing. If installation fails,
+**Open release page** lets you install the notarized DMG manually. Older Connector versions
+without **Install update** need that manual replacement once.
+
+On a Store-packaged Windows installation, use **Check for updates** and **Install update** inside
+Connector. Microsoft Store manages the installation; reopen Connector if the Store closes it.
+**Open Microsoft Store** remains available on unpackaged copies and if an in-app update fails.
 
 The iPhone app also performs an authenticated version handshake with each paired Connector. An old
 Connector produces a visible **Connector update required** action that opens only the official

@@ -294,6 +294,18 @@ describe('authenticated Desktop Bridge service', () => {
 
   const context = (peerKey = 'loopback-peer') => ({ peerKey, now: NOW });
 
+  it('requires a signed phone with Start sessions permission before dispatching a mailbox command', async () => {
+    const bridge = service();
+    const list = { action: 'list' };
+    expect((await bridge.handle(envelope('bot.mailbox', list), context())).status).toBe(404);
+    const permissions = ['bridge:health', 'session:create'] as const;
+    const invalid = envelope('bot.mailbox', { action: 'decide', requestId: 'invalid', approve: true }, [...permissions]);
+    expect((await bridge.handle(invalid, context())).status).toBe(400);
+    const signed = envelope('bot.mailbox', list);
+    expect((await bridge.handle({ ...signed, body: { action: 'revoke', userId: 'other' } }, context())).status).toBe(404);
+    expect((await bridge.handle(signed, context())).status).toBe(404);
+  });
+
   it('returns authenticated health with only enabled capabilities', async () => {
     const result = await service().handle(envelope('bridge.health', {}), context());
 
@@ -340,7 +352,7 @@ describe('authenticated Desktop Bridge service', () => {
   it('returns the authenticated Connector version without changing the health contract', async () => {
     await expect(service().handle(envelope('bridge.version', {}), context())).resolves.toEqual({
       status: 200,
-      body: { version: '0.1.18' },
+      body: { version: '0.1.19' },
     });
   });
 

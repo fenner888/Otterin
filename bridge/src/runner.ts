@@ -18,6 +18,8 @@ import {
   type AcpTerminalQuestion,
 } from './acp';
 import { markTimedOutEntries } from './activity';
+import { BotMailbox } from './bot-mailbox';
+import type { MailboxAudit } from './bot-mailbox-schema';
 import {
   DevinSessionStore,
   type DevinCreateOptions,
@@ -153,6 +155,7 @@ export interface DesktopBridgeRunnerDependencies {
   createSessionStore?(databasePath: string): SessionHistoryLifecycle;
   discoverSessionDb?(): Promise<string | null>;
   onPairingDiagnostic?: HttpsBridgeListenerOptions['onPairingDiagnostic'];
+  onMailboxAudit?: (event: MailboxAudit) => void;
 }
 
 export interface StartedDesktopBridge {
@@ -661,6 +664,7 @@ export class DesktopBridgeRunner {
   private sessionHandles: SessionHandleRegistry | null = null;
   private workspaceHandles: WorkspaceHandleRegistry | null = null;
   private devices: PersistentDeviceRegistry | null = null;
+  private mailbox: BotMailbox | null = null;
   private transport: {
     transportSecurity: 'tailscale_wireguard' | 'pinned_tls';
     bridgeEndpoint: string;
@@ -668,6 +672,7 @@ export class DesktopBridgeRunner {
   } | null = null;
   private started = false;
   private stopped = false;
+  private stopping: Promise<void> | null = null;
 
   constructor(
     private readonly optionsInput: DesktopBridgeRunnerOptions,
@@ -724,6 +729,20 @@ export class DesktopBridgeRunner {
         computerName: defaultComputerName(),
       });
       this.pairing = pairing;
+      const mailbox = new BotMailbox(
+        runtime.bridgeId,
+        runtime.devices,
+        sessions,
+        this.workspaceHandles,
+        (deviceId) => {
+          return runtime.devices.list().some((device) =>
+            device.deviceId === deviceId && device.status === 'active' &&
+            device.permissions.includes('session:create'),
+          );
+        },
+        (event) => this.dependencies.onMailboxAudit?.(event),
+      );
+      this.mailbox = mailbox;
       const service = new BridgeService({
         bridgeId: runtime.bridgeId,
         platform: this.dependencies.platform,
@@ -733,6 +752,7 @@ export class DesktopBridgeRunner {
         sessionHandles,
         workspaceHandles: this.workspaceHandles,
         sessions,
+        mailbox,
       });
       const listener = this.dependencies.createListener({
         service,
@@ -768,6 +788,7 @@ export class DesktopBridgeRunner {
         tlsCertificateFingerprint: address.certificateFingerprint,
       };
       const pairingOfferExpiresAt = this.showPairingOffer();
+      mailbox.start();
       return {
         endpoint,
         pairingOfferExpiresAt,
@@ -910,9 +931,15 @@ export class DesktopBridgeRunner {
     await history?.stop().catch(() => {});
   }
 
-  async stop(): Promise<void> {
-    if (this.stopped) return;
+  stop(): Promise<void> {
+    this.stopping ??= this.stopResources();
+    return this.stopping;
+  }
+
+  private async stopResources(): Promise<void> {
     this.stopped = true;
+    const mailboxStop = this.mailbox?.stop();
+    this.mailbox = null;
     const recovery = this.acpRecovery;
     if (recovery) await recovery.catch(() => false);
     const listener = this.listener;
@@ -933,6 +960,7 @@ export class DesktopBridgeRunner {
     this.transport = null;
 
     const results = await Promise.allSettled([
+      mailboxStop ?? Promise.resolve(),
       listener?.stop() ?? Promise.resolve(),
       acp?.stop() ?? Promise.resolve(),
       history?.stop() ?? Promise.resolve(),
@@ -942,6 +970,10 @@ export class DesktopBridgeRunner {
     if (results.some((result) => result.status === 'rejected')) {
       throw new Error('Desktop Bridge did not shut down cleanly');
     }
+  }
+
+  botMailbox(): BotMailbox | null {
+    return this.mailbox;
   }
 
   async resetPersistentState(): Promise<void> {
