@@ -983,7 +983,9 @@ internal sealed class ConnectorForm : Form
         panel.Controls.Add(botId);
         panel.Controls.Add(userId);
         panel.Controls.Add(session);
+        panel.Controls.Add(new Label { Text = "Workspace", AutoSize = true });
         panel.Controls.Add(workspaces);
+        panel.Controls.Add(new Label { Text = "Workspace ID", AutoSize = true });
         panel.Controls.Add(workspaceId);
         panel.Controls.Add(status);
         panel.Controls.Add(start);
