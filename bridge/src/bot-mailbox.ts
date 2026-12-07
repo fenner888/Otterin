@@ -230,7 +230,7 @@ export class BotMailbox {
           expiresAt,
         }),
       ),
-      workspaces: options.map(({ id, name }) => ({ id, name })),
+      workspaces: options.slice(0, 25).map(({ id, name }) => ({ id, name })),
     };
   }
 
@@ -406,6 +406,24 @@ export class BotMailbox {
       .update(JSON.stringify([sessionId, message.event_id]))
       .digest('hex');
     const expiresAt = createdAt + freshnessMs;
+    if (this.registry.mailboxState().processed.some((entry) => entry.id === id)) return;
+    const destination = (await this.workspaceOptions()).find(
+      (option) => option.id === request.workspaceId,
+    );
+    if (
+      signal.aborted ||
+      expiresAt <= this.now() ||
+      this.activeGrant(userId, revision)?.revision !== grant.revision
+    )
+      return;
+    if (!destination) {
+      await this.reply(
+        sessionId,
+        revision,
+        'Otterin: request denied because the granted workspace is unavailable.',
+      );
+      return;
+    }
     const claimed = await this.updateState((state) => {
       if (this.activeGrant(userId, revision)?.revision !== grant.revision || signal.aborted) return;
       const processed = state.processed.filter((entry) => entry.expiresAt > this.now());
@@ -413,14 +431,7 @@ export class BotMailbox {
       return { ...state, processed: [...processed, { id, expiresAt }] };
     });
     if (!claimed || signal.aborted) return;
-    const destination = (await this.workspaceOptions()).find(
-      (option) => option.id === request.workspaceId,
-    );
-    if (
-      !destination ||
-      expiresAt <= this.now() ||
-      this.activeGrant(userId, revision)?.revision !== grant.revision
-    )
+    if (expiresAt <= this.now() || this.activeGrant(userId, revision)?.revision !== grant.revision)
       return;
     if (request.action === 'start') {
       this.livePending();
@@ -526,7 +537,7 @@ export class BotMailbox {
 
   private async workspaceOptions() {
     const options = await this.sessions.listCreateOptions?.().catch(() => undefined);
-    return (options?.workspaces ?? []).slice(0, 25).flatMap(({ path }) => {
+    return (options?.workspaces ?? []).flatMap(({ path }) => {
       try {
         const id = this.workspaces.register(path);
         const name = basenameForDisplay(path);

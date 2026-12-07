@@ -32,6 +32,7 @@ async function fixture(path = '/Users/tester/workspace') {
   const registry = await PersistentDeviceRegistry.open(repository);
   const handles = new WorkspaceHandleRegistry(BRIDGE, randomBytes(32));
   const workspaceId = handles.register(path, NOW);
+  let workspacePaths = [path];
   const listSessions = jest.fn(async () => ({
     sessions: [
       {
@@ -51,7 +52,10 @@ async function fixture(path = '/Users/tester/workspace') {
     isSessionPromptSupported: () => false,
     promptSession: jest.fn(),
     isSessionCreateSupported: () => true,
-    listCreateOptions: async () => ({ workspaces: [{ path }], models: [] }),
+    listCreateOptions: async () => ({
+      workspaces: workspacePaths.map((item) => ({ path: item })),
+      models: [],
+    }),
     createSession,
   } satisfies SessionDiscoveryAdapter;
   let sessions: unknown[] = [];
@@ -111,6 +115,9 @@ async function fixture(path = '/Users/tester/workspace') {
     onWrite: (hook?: () => Promise<void>) => {
       beforeWrite = hook;
     },
+    setWorkspaces: (paths: string[]) => {
+      workspacePaths = paths;
+    },
     repository,
     credentials,
     grant,
@@ -139,6 +146,25 @@ async function fixture(path = '/Users/tester/workspace') {
 }
 
 describe('shared Bot mailbox', () => {
+  it('resolves a granted workspace beyond the visible options and denies an unavailable one without claiming work', async () => {
+    const path = '/Users/tester/workspace';
+    const f = await fixture(path);
+    await f.enable();
+    const recent = Array.from({ length: 25 }, (_, index) => `/Users/tester/recent-${index}`);
+    f.setWorkspaces(recent);
+    f.setMessages(f.message());
+    await f.mailbox.poll();
+    expect(f.replies).toEqual([
+      'Otterin: request denied because the granted workspace is unavailable.',
+    ]);
+    expect(f.registry.mailboxState().processed).toEqual([]);
+    f.setWorkspaces([...recent, path]);
+    expect((await f.mailbox.view()).workspaces).toHaveLength(25);
+    await f.mailbox.poll();
+    expect(f.replies).toHaveLength(2);
+    expect(f.listSessions).toHaveBeenCalledTimes(1);
+  });
+
   it('drains in-flight protected writes and forbids new writes after stop', async () => {
     const f = await fixture();
     await f.enable();
