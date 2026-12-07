@@ -207,6 +207,7 @@ describe('Windows Connector Bot mailbox', () => {
     expect(source).toContain('if (!CanAllowAll() || workspaces.SelectedItem is not MailboxWorkspace workspace) return;');
     expect(source).toMatch(/case "error" when connectorEvent.Code == "mailbox_failed":\s+ShowMailboxError\(/);
     expect(source).toContain('content.ScrollControlIntoView(mailboxNotice)');
+    expect(source).not.toContain('mailbox_access_unavailable');
   });
 
   it('copies a hello instruction and gates the manual grant on field validation', () => {
@@ -215,6 +216,9 @@ describe('Windows Connector Bot mailbox', () => {
     expect(source).toContain('OTTERIN_MAILBOX_V1');
     expect(source).toContain('Text = "Add manually"');
     expect(source).toContain(String.raw`\Abot-[A-Za-z0-9_-]{1,124}\z`);
+    expect(source).toContain('var botIdEdited = false;');
+    expect(source).toMatch(/botId\.TextChanged \+= \(_, _\) =>\s*\{\s*botIdEdited = true;\s*UpdateManualGrant\(\);/);
+    expect(source).toContain('validation.Visible = botIdEdited && error is not null;');
     expect(source).toContain('grantButton.Enabled = error is null');
     expect(source).toContain('|| GrantError() is not null) return;');
   });

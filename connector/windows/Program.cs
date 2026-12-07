@@ -553,9 +553,6 @@ internal sealed class ConnectorForm : Form
             case "error" when connectorEvent.Code == "mailbox_failed":
                 ShowMailboxError("Could not update the Bot mailbox. Check the fields or refresh and try again.");
                 break;
-            case "error" when connectorEvent.Code == "mailbox_access_unavailable":
-                ShowMailboxError("This access request expired or was already decided. Refresh the mailbox.");
-                break;
             case "error":
                 if (connectorEvent.Code == "pairing_expired")
                 {
@@ -794,6 +791,7 @@ internal sealed class ConnectorForm : Form
         var days = new NumericUpDown { Minimum = 1, Maximum = 30, Value = 1, AccessibleName = "Expires in days" };
         var grantButton = new Button { Text = "Save grant", AutoSize = true };
         var validation = new Label { AutoSize = true, MaximumSize = new Size(470, 0), AccessibleName = "Grant validation" };
+        var botIdEdited = false;
         string? GrantError() => GetManualGrantError(
             botId.Text.Trim(), userId.Text.Trim(), session.Text.Trim(),
             (workspaces.SelectedItem as MailboxWorkspace)?.Id, status.Checked, start.Checked, days.Value
@@ -802,10 +800,14 @@ internal sealed class ConnectorForm : Form
         {
             var error = GrantError();
             validation.Text = error ?? "";
-            validation.Visible = error is not null;
+            validation.Visible = botIdEdited && error is not null;
             grantButton.Enabled = error is null;
         }
-        botId.TextChanged += (_, _) => UpdateManualGrant();
+        botId.TextChanged += (_, _) =>
+        {
+            botIdEdited = true;
+            UpdateManualGrant();
+        };
         userId.TextChanged += (_, _) => UpdateManualGrant();
         session.TextChanged += (_, _) => UpdateManualGrant();
         workspaces.SelectedIndexChanged += (_, _) =>
