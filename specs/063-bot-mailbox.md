@@ -11,6 +11,8 @@ The iPhone's Cloud access remains off by default. The Mac and Windows Connectors
 
 ## Mailbox format
 
+Connector persists the PAT and organization ID only in its protected state, not in a separate plaintext file. The PAT travels in the outbound HTTPS authorization header; neither credential is returned to the phone or included in native IPC replies or audit events.
+
 Connector polls the organization's v3 sessions and messages endpoints over outbound HTTPS. It checks the returned organization, tag, Cloud session ID, and creator `user_id` against the grant. Only a Devin-authored message (`source: 'devin'`) with this exact prefix and a single JSON object is a request:
 
 ```text
