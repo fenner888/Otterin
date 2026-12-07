@@ -1,0 +1,270 @@
+import { randomBytes } from 'node:crypto';
+
+import { BotMailbox } from '../../bridge/src/bot-mailbox';
+import { encodeConnectorEvent, parseConnectorCommand } from '../../bridge/src/connector-ipc';
+import type { SessionDiscoveryAdapter } from '../../bridge/src/service';
+import { DesktopBridgeStateRepository, PersistentDeviceRegistry } from '../../bridge/src/state';
+import { WorkspaceHandleRegistry } from '../../bridge/src/workspace-handles';
+
+const BRIDGE = 'bridge_1234567890';
+const SESSION = 'devin-test-session';
+const USER = 'service-user-test';
+const ORG = 'org-test';
+const PAT = ['cog', 'fake_mailbox'].join('_');
+const NOW = 1_800_000_000_000;
+const MARKER = 'OTTERIN_MAILBOX_V1 ';
+
+async function fixture(path = '/Users/tester/workspace') {
+  let stored: string | null = null;
+  let now = NOW;
+  let canApprove = true;
+  const repository = new DesktopBridgeStateRepository({
+    get: async () => stored,
+    set: async (state) => {
+      stored = state;
+    },
+    delete: async () => {
+      stored = null;
+    },
+  });
+  const registry = await PersistentDeviceRegistry.open(repository);
+  const handles = new WorkspaceHandleRegistry(BRIDGE, randomBytes(32));
+  const workspaceId = handles.register(path, NOW);
+  const listSessions = jest.fn(async () => ({
+    sessions: [
+      {
+        sessionId: 'private-local-session',
+        title: 'private title',
+        cwd: path,
+        activity: { active: true, updatedAt: now },
+      },
+    ],
+  }));
+  const createSession = jest.fn(async () => 'private-created-session');
+  const adapter = {
+    isSessionListSupported: () => true,
+    listSessions,
+    isSessionLoadSupported: () => false,
+    loadSession: jest.fn(),
+    isSessionPromptSupported: () => false,
+    promptSession: jest.fn(),
+    isSessionCreateSupported: () => true,
+    listCreateOptions: async () => ({ workspaces: [{ path }], models: [] }),
+    createSession,
+  } satisfies SessionDiscoveryAdapter;
+  let sessions: unknown[] = [];
+  let messages: unknown[] = [];
+  const replies: string[] = [];
+  const fetchCloud = jest.fn(async (url: string, init?: RequestInit) => {
+    expect(url.startsWith(`https://api.devin.ai/v3/organizations/${ORG}/sessions`)).toBe(true);
+    expect(init?.redirect).toBe('error');
+    if (init?.method === 'POST') {
+      replies.push((JSON.parse(String(init.body)) as { message: string }).message);
+      return Response.json({ org_id: ORG, session_id: SESSION });
+    }
+    const items = url.includes('/messages?') ? messages : sessions;
+    return Response.json({ items, has_next_page: false });
+  });
+  const audit = jest.fn();
+  const mailbox = new BotMailbox(
+    BRIDGE,
+    registry,
+    adapter,
+    handles,
+    () => canApprove,
+    audit,
+    fetchCloud,
+    () => now,
+  );
+  const credentials = { orgId: ORG, pat: PAT, phoneManagement: false };
+  const grant = {
+    botId: 'bot-test',
+    userId: USER,
+    cloudSessionId: SESSION,
+    workspaceId,
+    status: true,
+    start: true,
+    expiresAt: NOW + 10 * 60_000,
+  };
+  function session(change: Record<string, unknown> = {}) {
+    return { session_id: SESSION, org_id: ORG, user_id: USER, tags: [mailbox.tag], ...change };
+  }
+  function message(action = 'status', change: Record<string, unknown> = {}, source = 'devin') {
+    return {
+      event_id: 'event-1',
+      source,
+      created_at: now,
+      message: MARKER + JSON.stringify({ action, workspaceId, ...change }),
+    };
+  }
+  async function enable() {
+    await mailbox.configure(credentials);
+    await mailbox.grant(grant);
+    now += 10_000;
+    sessions = [session()];
+  }
+  return {
+    mailbox,
+    registry,
+    repository,
+    credentials,
+    grant,
+    enable,
+    session,
+    message,
+    setMessages: (...value: unknown[]) => {
+      messages = value;
+    },
+    setSessions: (...value: unknown[]) => {
+      sessions = value;
+    },
+    setTime: (value: number) => {
+      now = value;
+    },
+    revokePhone: () => {
+      canApprove = false;
+    },
+    audit,
+    createSession,
+    fetchCloud,
+    listSessions,
+    replies,
+    adapter,
+  };
+}
+
+describe('shared Bot mailbox', () => {
+  it('does not make network requests without configuration or a live grant', async () => {
+    const f = await fixture();
+    await f.mailbox.poll();
+    await f.mailbox.configure(f.credentials);
+    await f.mailbox.poll();
+    await f.mailbox.grant(f.grant);
+    f.setTime(f.grant.expiresAt);
+    await f.mailbox.poll();
+    expect(f.fetchCloud).not.toHaveBeenCalled();
+  });
+
+  it.each(['/Users/tester/workspace', 'C:\\Users\\tester\\workspace'])(
+    'authorizes scoped Devin status without returning session content in %s',
+    async (path) => {
+      const f = await fixture(path);
+      await f.enable();
+      f.setMessages(f.message());
+      await f.mailbox.poll();
+      await f.mailbox.poll();
+      expect(f.listSessions).toHaveBeenCalledTimes(1);
+      expect(f.adapter.loadSession).not.toHaveBeenCalled();
+      expect(f.createSession).not.toHaveBeenCalled();
+      expect(f.replies).toEqual(['Otterin status: active sessions in the granted workspace.']);
+      expect(f.audit).toHaveBeenCalledWith('status_returned');
+      expect(await f.repository.loadOrCreate()).toMatchObject({
+        mailbox: { credentials: f.credentials, grants: [f.grant] },
+      });
+      const { pending, ...view } = await f.mailbox.view();
+      expect(pending).toEqual([]);
+      const encoded = encodeConnectorEvent({ version: 1, type: 'mailbox', mailbox: view });
+      expect(encoded).not.toContain(PAT);
+      expect(encoded).not.toContain(path);
+      expect(
+        parseConnectorCommand(
+          JSON.stringify({ version: 1, type: 'mailbox_grant', grant: f.grant }),
+        ),
+      ).toMatchObject({ type: 'mailbox_grant', grant: f.grant });
+    },
+  );
+
+  it('ignores malformed payloads, user messages and requests outside their action or workspace grant', async () => {
+    const f = await fixture();
+    await f.enable();
+    await f.mailbox.grant({ ...f.grant, start: false });
+    f.setTime(NOW + 20_000);
+    f.setMessages(
+      f.message('status', {}, 'user'),
+      f.message('status', { workspaceId: `workspace_${'Z'.repeat(43)}` }),
+      f.message('status', { sessionId: 'arbitrary-local-session' }),
+      f.message('start', { prompt: 'start outside grant' }),
+      { ...f.message(), message: MARKER + 'not JSON' },
+      { ...f.message(), created_at: NOW - 1 },
+    );
+    await f.mailbox.poll();
+    expect(f.listSessions).not.toHaveBeenCalled();
+    expect(f.replies).toEqual([]);
+    expect((await f.mailbox.view()).pending).toEqual([]);
+    f.setMessages({ ...f.message(), source: 'other' });
+    await expect(f.mailbox.poll()).rejects.toThrow();
+    expect(f.listSessions).not.toHaveBeenCalled();
+  });
+
+  it('ignores untagged, wrong-organization, wrong-session and unmapped-creator sessions', async () => {
+    const f = await fixture();
+    await f.enable();
+    f.setSessions(
+      f.session({ org_id: 'org-other' }),
+      f.session({ tags: [] }),
+      f.session({ user_id: 'user-other', bot_id: f.grant.botId }),
+      f.session({ session_id: 'devin-other' }),
+    );
+    await f.mailbox.poll();
+    expect(f.fetchCloud).toHaveBeenCalledTimes(1);
+    expect(f.listSessions).not.toHaveBeenCalled();
+  });
+
+  it('requires the paired phone to approve a start and dispatches once with auto-approval off', async () => {
+    const f = await fixture();
+    await f.enable();
+    f.setMessages(f.message('start', { prompt: 'Do a local task' }));
+    await f.mailbox.poll();
+    expect(f.createSession).not.toHaveBeenCalled();
+    const [request] = (await f.mailbox.view()).pending;
+    expect(request).toMatchObject({ botId: 'bot-test', prompt: 'Do a local task' });
+    const command = { action: 'decide', requestId: request!.id, approve: true } as const;
+    await f.mailbox.phoneCommand(command, 'phone');
+    expect(f.createSession).toHaveBeenCalledWith(
+      '/Users/tester/workspace',
+      null,
+      'Do a local task',
+      false,
+    );
+    await expect(f.mailbox.phoneCommand(command, 'phone')).rejects.toThrow();
+    expect(f.createSession).toHaveBeenCalledTimes(1);
+    expect(f.replies).toEqual(['Otterin: approved local session started.']);
+  });
+
+  it.each(['revoke', 'expiry', 'phone'])(
+    'drops or refuses queued starts after %s',
+    async (reason) => {
+      const f = await fixture();
+      await f.enable();
+      f.setMessages(f.message('start', { prompt: 'Do not run' }));
+      await f.mailbox.poll();
+      const [request] = (await f.mailbox.view()).pending;
+      expect(request).toBeDefined();
+      if (reason === 'revoke') await f.mailbox.revoke(USER);
+      if (reason === 'expiry') f.setTime(f.grant.expiresAt);
+      if (reason === 'phone') f.revokePhone();
+      await expect(
+        f.mailbox.phoneCommand(
+          { action: 'decide', requestId: request!.id, approve: true },
+          'phone',
+        ),
+      ).rejects.toThrow();
+      if (reason !== 'phone') expect((await f.mailbox.view()).pending).toEqual([]);
+      expect(f.createSession).not.toHaveBeenCalled();
+    },
+  );
+
+  it('requires the desktop opt-in for phone grant edits and clears state on disconnect', async () => {
+    const f = await fixture();
+    await f.enable();
+    await expect(
+      f.mailbox.phoneCommand({ action: 'revoke', userId: USER }, 'phone'),
+    ).rejects.toThrow();
+    await f.mailbox.configure({ ...f.credentials, phoneManagement: true });
+    await f.mailbox.phoneCommand({ action: 'revoke', userId: USER }, 'phone');
+    await f.mailbox.phoneCommand({ action: 'grant', grant: f.grant }, 'phone');
+    await f.mailbox.disconnect();
+    expect(f.registry.mailboxState()).toEqual({ grants: [], processed: [] });
+    expect((await f.mailbox.view()).configured).toBe(false);
+  });
+});

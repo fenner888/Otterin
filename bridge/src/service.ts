@@ -2,6 +2,9 @@ import { basename, win32 } from 'node:path';
 
 import { z } from 'zod';
 
+import type { BotMailbox } from './bot-mailbox';
+import { mailboxPhoneCommandSchema, mailboxPhoneStateSchema } from './bot-mailbox-schema';
+
 import {
   activityEntrySchema,
   legacyActivityStatus,
@@ -462,6 +465,7 @@ export interface BridgeServiceOptions {
   sessionHandles: SessionHandleRegistry;
   workspaceHandles: WorkspaceHandleRegistry;
   sessions: SessionDiscoveryAdapter;
+  mailbox?: BotMailbox;
   peerLimit?: number;
   healthLimit?: number;
   sessionListLimit?: number;
@@ -920,6 +924,16 @@ export class BridgeService {
         return revoked
           ? { status: 200, body: { revoked: true } }
           : { status: 503, body: { error: 'temporarily_unavailable' } };
+      } catch {
+        return { status: 503, body: { error: 'temporarily_unavailable' } };
+      }
+    }
+    if (authorization.request.method === 'bot.mailbox') {
+      const { device, body } = authorization.request;
+      if (!this.dependencies.mailbox) return { status: 404, body: { error: 'not_found' } };
+      try {
+        const view = await this.dependencies.mailbox.phoneCommand(mailboxPhoneCommandSchema.parse(body), device.deviceId);
+        return { status: 200, body: mailboxPhoneStateSchema.parse(view) };
       } catch {
         return { status: 503, body: { error: 'temporarily_unavailable' } };
       }

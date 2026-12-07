@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { botGrantInputSchema, mailboxAuditSchema, mailboxCredentialsSchema, mailboxPublicStateSchema } from './bot-mailbox-schema';
 import { opaqueIdSchema } from './schemas';
 
 export const CONNECTOR_IPC_VERSION = 1 as const;
@@ -42,6 +43,11 @@ export const connectorCommandSchema = z.discriminatedUnion('type', [
     .strict(),
   z.object({ version: z.literal(CONNECTOR_IPC_VERSION), type: z.literal('shutdown') }).strict(),
   z.object({ version: z.literal(CONNECTOR_IPC_VERSION), type: z.literal('reset') }).strict(),
+  z.object({ version: z.literal(CONNECTOR_IPC_VERSION), type: z.literal('mailbox_list') }).strict(),
+  z.object({ version: z.literal(CONNECTOR_IPC_VERSION), type: z.literal('mailbox_disconnect') }).strict(),
+  z.object({ version: z.literal(CONNECTOR_IPC_VERSION), type: z.literal('mailbox_configure'), credentials: mailboxCredentialsSchema }).strict(),
+  z.object({ version: z.literal(CONNECTOR_IPC_VERSION), type: z.literal('mailbox_grant'), grant: botGrantInputSchema }).strict(),
+  z.object({ version: z.literal(CONNECTOR_IPC_VERSION), type: z.literal('mailbox_revoke'), userId: botGrantInputSchema.shape.userId }).strict(),
 ]);
 
 const connectorErrorCodeSchema = z.enum([
@@ -52,9 +58,12 @@ const connectorErrorCodeSchema = z.enum([
   'uninstall_failed',
   'tailscale_unavailable',
   'unsupported_platform',
+  'mailbox_failed',
 ]);
 
 export const connectorEventSchema = z.discriminatedUnion('type', [
+  z.object({ version: z.literal(CONNECTOR_IPC_VERSION), type: z.literal('mailbox'), mailbox: mailboxPublicStateSchema }).strict(),
+  z.object({ version: z.literal(CONNECTOR_IPC_VERSION), type: z.literal('mailbox_audit'), action: mailboxAuditSchema, at: z.number().int().nonnegative() }).strict(),
   z
     .object({
       version: z.literal(CONNECTOR_IPC_VERSION),

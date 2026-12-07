@@ -1,0 +1,582 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { win32, posix } from 'node:path';
+import { z } from 'zod';
+
+import {
+  botGrantInputSchema,
+  mailboxCredentialsSchema,
+  mailboxWorkspaceSchema,
+  maximumBotGrants,
+  type BotGrantInput,
+  type MailboxAudit,
+  type MailboxPhoneCommand,
+  type MailboxPhoneState,
+  type MailboxState,
+} from './bot-mailbox-schema';
+import { safeDisplayText } from './safe-text';
+import type { SessionDiscoveryAdapter } from './service';
+import type { WorkspaceHandleRegistry } from './workspace-handles';
+
+const freshnessMs = 5 * 60_000;
+const pollIntervalMs = 20_000;
+const maximumGrantMs = 30 * 24 * 60 * 60_000;
+const maximumReplyBytes = 4 * 1024 * 1024;
+const marker = 'OTTERIN_MAILBOX_V1 ';
+const cloudId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
+const cloudSession = z.object({
+  session_id: cloudId,
+  user_id: cloudId.nullish(),
+  org_id: cloudId.nullish(),
+  tags: z.array(z.string()).max(100),
+});
+const cloudMessage = z.object({
+  event_id: z.string().min(1).max(256),
+  source: z.enum(['devin', 'user']),
+  created_at: z.number().int().nonnegative(),
+  message: z.string(),
+});
+const workspace = { workspaceId: mailboxWorkspaceSchema };
+const botRequest = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('status'), ...workspace }).strict(),
+  z
+    .object({
+      action: z.literal('start'),
+      ...workspace,
+      prompt: z
+        .string()
+        .trim()
+        .min(1)
+        .max(2000)
+        .refine((value) =>
+          [...value].every(
+            (character) =>
+              character === '\n' ||
+              character === '\t' ||
+              (character.charCodeAt(0) >= 32 &&
+                !/[\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/u.test(character)),
+          ),
+        ),
+    })
+    .strict(),
+]);
+const pageFields = {
+  has_next_page: z.boolean(),
+  end_cursor: z.string().min(1).max(4096).nullish(),
+};
+const sessionPage = z.object({ ...pageFields, items: z.array(cloudSession).max(25) });
+const messagePage = z.object({ ...pageFields, items: z.array(cloudMessage).max(25) });
+
+interface Registry {
+  mailboxState(): MailboxState;
+  updateMailbox(change: (current: MailboxState) => MailboxState | undefined): Promise<boolean>;
+}
+
+type Pending = MailboxPhoneState['pending'][number] & {
+  userId: string;
+  sessionId: string;
+  workspaceId: string;
+  grantRevision: string;
+};
+
+function basenameForDisplay(path: string): string {
+  const name = safeDisplayText(
+    win32.isAbsolute(path) ? win32.basename(path) : posix.basename(path),
+    20,
+  );
+  return name === 'Unnamed iPhone' ? 'Unnamed workspace' : name;
+}
+
+function normalizeCloudSessionId(id: string): string {
+  return id.startsWith('devin-') ? id : `devin-${id}`;
+}
+
+function timestamp(value: number): number {
+  return value < 10_000_000_000 ? value * 1000 : value;
+}
+
+async function boundedJson(response: Response): Promise<unknown> {
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error('Missing mailbox response');
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      length += value.length;
+      if (length > maximumReplyBytes) throw new Error('Mailbox response too large');
+      chunks.push(value);
+    }
+    return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+export class BotMailbox {
+  readonly tag: string;
+  private readonly pending = new Map<string, Pending>();
+  private readonly cursors = new Map<string, string>();
+  private readonly lifetime = new AbortController();
+  private pollController: AbortController | undefined;
+  private timer: ReturnType<typeof setInterval> | undefined;
+  private changes = 0;
+  private configurationRevision = 0;
+
+  constructor(
+    bridgeId: string,
+    private readonly registry: Registry,
+    private readonly sessions: SessionDiscoveryAdapter,
+    private readonly workspaces: WorkspaceHandleRegistry,
+    private readonly canApprove: (deviceId: string) => boolean,
+    private readonly audit: (event: MailboxAudit) => void,
+    private readonly fetchCloud: (url: string, init: RequestInit) => Promise<Response> = fetch,
+    private readonly now = Date.now,
+  ) {
+    this.tag = `otterin-${bridgeId}`;
+  }
+
+  start(): void {
+    if (this.timer || this.lifetime.signal.aborted) return;
+    this.timer = setInterval(() => {
+      this.poll().catch(() => {
+        if (!this.lifetime.signal.aborted) this.audit('poll_failed');
+      });
+    }, pollIntervalMs);
+    this.timer.unref();
+  }
+
+  stop(): void {
+    clearInterval(this.timer);
+    this.lifetime.abort();
+    this.pollController?.abort();
+    this.pending.clear();
+    this.cursors.clear();
+  }
+
+  async configure(input: unknown): Promise<void> {
+    const credentials = mailboxCredentialsSchema.parse(input);
+    ++this.configurationRevision;
+    ++this.changes;
+    this.pollController?.abort();
+    this.pending.clear();
+    this.cursors.clear();
+    try {
+      await this.registry.updateMailbox((state) => ({
+        ...state,
+        credentials,
+        ...(state.credentials?.orgId === credentials.orgId ? {} : { grants: [], processed: [] }),
+      }));
+    } finally {
+      --this.changes;
+    }
+  }
+
+  async disconnect(): Promise<void> {
+    ++this.configurationRevision;
+    ++this.changes;
+    this.pollController?.abort();
+    this.pending.clear();
+    this.cursors.clear();
+    try {
+      await this.registry.updateMailbox(() => ({ grants: [], processed: [] }));
+    } finally {
+      --this.changes;
+    }
+  }
+
+  async view(): Promise<MailboxPhoneState> {
+    return {
+      ...(await this.publicView()),
+      pending: this.livePending().map(({ id, botId, workspaceName, prompt, expiresAt }) => ({
+        id,
+        botId,
+        workspaceName,
+        prompt,
+        expiresAt,
+      })),
+    };
+  }
+
+  async publicView() {
+    const { credentials, grants } = this.registry.mailboxState();
+    const options = credentials ? await this.workspaceOptions() : [];
+    return {
+      configured: Boolean(credentials),
+      phoneManagement: Boolean(credentials?.phoneManagement),
+      tag: this.tag,
+      grants: grants.map(
+        ({ botId, userId, cloudSessionId, workspaceId, status, start, expiresAt }) => ({
+          botId,
+          userId,
+          cloudSessionId,
+          workspaceId,
+          status,
+          start,
+          expiresAt,
+        }),
+      ),
+      workspaces: options.map(({ id, name }) => ({ id, name })),
+    };
+  }
+
+  async grant(input: BotGrantInput, deviceId?: string): Promise<void> {
+    const grant = botGrantInputSchema.parse(input);
+    ++this.changes;
+    try {
+      if (!(await this.workspaceOptions()).some(({ id }) => id === grant.workspaceId)) {
+        throw new Error('Unknown workspace');
+      }
+      const grantedAt = this.now();
+      if (grant.expiresAt <= grantedAt || grant.expiresAt > grantedAt + maximumGrantMs) {
+        throw new Error('Invalid grant expiry');
+      }
+      const saved = await this.registry.updateMailbox((state) => {
+        if (
+          !state.credentials ||
+          (deviceId && (!state.credentials.phoneManagement || !this.canApprove(deviceId)))
+        )
+          return;
+        const other = state.grants.filter((entry) => entry.userId !== grant.userId);
+        if (
+          other.length >= maximumBotGrants ||
+          other.some(
+            (entry) => entry.botId === grant.botId || entry.cloudSessionId === grant.cloudSessionId,
+          )
+        )
+          return;
+        return { ...state, grants: [...other, { ...grant, grantedAt, revision: randomUUID() }] };
+      });
+      if (!saved) throw new Error('Could not save grant');
+      this.dropPending(grant.userId);
+      this.cursors.clear();
+      this.audit('grant_saved');
+    } finally {
+      --this.changes;
+    }
+  }
+
+  async revoke(userId: string, deviceId?: string): Promise<void> {
+    ++this.changes;
+    try {
+      const revoked = await this.registry.updateMailbox((state) => {
+        if (deviceId && (!state.credentials?.phoneManagement || !this.canApprove(deviceId))) return;
+        return { ...state, grants: state.grants.filter((entry) => entry.userId !== userId) };
+      });
+      if (!revoked) throw new Error('Could not revoke grant');
+      this.dropPending(userId);
+      this.cursors.clear();
+      this.audit('grant_revoked');
+    } finally {
+      --this.changes;
+    }
+  }
+
+  async phoneCommand(command: MailboxPhoneCommand, deviceId: string): Promise<MailboxPhoneState> {
+    if (!this.canApprove(deviceId)) throw new Error('Phone not authorized');
+    if (command.action === 'grant') await this.grant(command.grant, deviceId);
+    if (command.action === 'revoke') await this.revoke(command.userId, deviceId);
+    if (command.action === 'decide')
+      await this.decide(command.requestId, command.approve, deviceId);
+    return this.view();
+  }
+
+  async poll(): Promise<void> {
+    const { credentials, grants } = this.registry.mailboxState();
+    if (
+      !credentials ||
+      !grants.some((grant) => grant.expiresAt > this.now()) ||
+      this.changes ||
+      this.lifetime.signal.aborted ||
+      this.pollController
+    )
+      return;
+    const controller = new AbortController();
+    this.pollController = controller;
+    const revision = this.configurationRevision;
+    try {
+      const params = new URLSearchParams({ first: '25', tags: this.tag });
+      for (const { cloudSessionId, expiresAt } of grants) {
+        if (expiresAt > this.now()) params.append('session_ids', cloudSessionId);
+      }
+      let sessionCursor: string | undefined;
+      for (let page = 0; page < 4 && !controller.signal.aborted; page++) {
+        if (sessionCursor) params.set('after', sessionCursor);
+        const sessions = sessionPage.parse(
+          await this.request(credentials, `?${params}`, controller.signal),
+        );
+        for (const session of sessions.items) {
+          if (
+            session.org_id !== credentials.orgId ||
+            !session.tags.includes(this.tag) ||
+            !session.user_id
+          )
+            continue;
+          const id = normalizeCloudSessionId(session.session_id);
+          if (this.activeGrant(session.user_id, revision)?.cloudSessionId !== id) continue;
+          const path = this.sessionPath(id);
+          let cursor = this.cursors.get(id);
+          for (
+            let messageIndex = 0;
+            messageIndex < 4 && !controller.signal.aborted;
+            messageIndex++
+          ) {
+            const query = new URLSearchParams({ first: '25' });
+            if (cursor) query.set('after', cursor);
+            const messages = messagePage.parse(
+              await this.request(credentials, `${path}?${query}`, controller.signal),
+            );
+            for (const message of messages.items) {
+              await this.handleMessage(id, session.user_id, message, revision, controller.signal);
+            }
+            if (!messages.end_cursor || messages.end_cursor === cursor) break;
+            cursor = messages.end_cursor;
+            if (
+              !controller.signal.aborted &&
+              this.activeGrant(session.user_id, revision)?.cloudSessionId === id
+            ) {
+              this.cursors.set(id, cursor);
+            }
+            if (!messages.has_next_page) break;
+          }
+        }
+        if (
+          !sessions.has_next_page ||
+          !sessions.end_cursor ||
+          sessions.end_cursor === sessionCursor
+        )
+          break;
+        sessionCursor = sessions.end_cursor;
+      }
+    } finally {
+      this.pollController = undefined;
+    }
+  }
+
+  private async handleMessage(
+    sessionId: string,
+    userId: string,
+    message: z.infer<typeof cloudMessage>,
+    revision: number,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const createdAt = timestamp(message.created_at);
+    if (
+      signal.aborted ||
+      message.source !== 'devin' ||
+      !message.message.startsWith(marker) ||
+      message.message.length > 15_000 ||
+      this.now() >= createdAt + freshnessMs ||
+      createdAt > this.now()
+    )
+      return;
+    let raw: unknown;
+    try {
+      raw = JSON.parse(message.message.slice(marker.length));
+    } catch {
+      return;
+    }
+    const parsed = botRequest.safeParse(raw);
+    if (!parsed.success) return;
+    const request = parsed.data;
+    const grant = this.activeGrant(userId, revision);
+    if (
+      !grant ||
+      grant.workspaceId !== request.workspaceId ||
+      !grant[request.action] ||
+      grant.cloudSessionId !== sessionId ||
+      createdAt <= grant.grantedAt
+    )
+      return;
+    const id = createHash('sha256')
+      .update(JSON.stringify([sessionId, message.event_id]))
+      .digest('hex');
+    const expiresAt = createdAt + freshnessMs;
+    const claimed = await this.registry.updateMailbox((state) => {
+      if (this.activeGrant(userId, revision)?.revision !== grant.revision || signal.aborted) return;
+      const processed = state.processed.filter((entry) => entry.expiresAt > this.now());
+      if (processed.length >= 1000 || processed.some((entry) => entry.id === id)) return;
+      return { ...state, processed: [...processed, { id, expiresAt }] };
+    });
+    if (!claimed || signal.aborted) return;
+    const destination = (await this.workspaceOptions()).find(
+      (option) => option.id === request.workspaceId,
+    );
+    if (
+      !destination ||
+      expiresAt <= this.now() ||
+      this.activeGrant(userId, revision)?.revision !== grant.revision
+    )
+      return;
+    if (request.action === 'start') {
+      this.livePending();
+      if (this.pending.size >= 5) return;
+      this.pending.set(id, {
+        id,
+        botId: grant.botId,
+        userId,
+        sessionId,
+        workspaceId: request.workspaceId,
+        workspaceName: destination.label,
+        prompt: request.prompt,
+        expiresAt,
+        grantRevision: grant.revision,
+      });
+      this.audit('start_requested');
+      return;
+    }
+    if (!this.sessions.isSessionListSupported()) return;
+    const page = await this.sessions.listSessions({});
+    if (
+      signal.aborted ||
+      expiresAt <= this.now() ||
+      this.activeGrant(userId, revision)?.revision !== grant.revision
+    )
+      return;
+    const count = page.sessions.filter(
+      (session) => session.cwd === destination.path && session.activity?.active,
+    ).length;
+    await this.reply(
+      sessionId,
+      revision,
+      count
+        ? 'Otterin status: active sessions in the granted workspace.'
+        : page.nextCursor
+          ? 'Otterin status: no active sessions in the inspected page.'
+          : 'Otterin status: no active sessions in the granted workspace.',
+    );
+    this.audit('status_returned');
+  }
+
+  private async decide(id: string, approve: boolean, deviceId: string): Promise<void> {
+    const pending = this.livePending().find((entry) => entry.id === id);
+    if (!pending || !this.canApprove(deviceId)) throw new Error('Request no longer available');
+    this.pending.delete(id);
+    const revision = this.configurationRevision;
+    if (!approve) {
+      this.audit('start_denied');
+      await this.reply(pending.sessionId, revision, 'Otterin: start declined.');
+      return;
+    }
+    const destination = (await this.workspaceOptions()).find(
+      (option) => option.id === pending.workspaceId,
+    );
+    if (
+      !destination ||
+      pending.expiresAt <= this.now() ||
+      !this.canApprove(deviceId) ||
+      this.activeGrant(pending.userId, revision)?.revision !== pending.grantRevision ||
+      !this.sessions.isSessionCreateSupported?.() ||
+      !this.sessions.createSession
+    ) {
+      throw new Error('Request no longer available');
+    }
+    this.audit('start_approved');
+    try {
+      await this.sessions.createSession(destination.path, null, pending.prompt, false);
+    } catch {
+      this.audit('start_failed');
+      await this.reply(pending.sessionId, revision, 'Otterin: could not confirm a local start.');
+      throw new Error('Could not confirm local start');
+    }
+    if (this.activeGrant(pending.userId, revision)?.revision === pending.grantRevision) {
+      await this.reply(pending.sessionId, revision, 'Otterin: approved local session started.');
+    }
+  }
+
+  private activeGrant(userId: string, revision: number) {
+    if (this.changes || this.lifetime.signal.aborted || revision !== this.configurationRevision)
+      return;
+    const state = this.registry.mailboxState();
+    if (!state.credentials) return;
+    return state.grants.find((grant) => grant.userId === userId && grant.expiresAt > this.now());
+  }
+
+  private livePending(): Pending[] {
+    for (const [id, pending] of this.pending) {
+      if (
+        pending.expiresAt <= this.now() ||
+        (!this.changes &&
+          this.activeGrant(pending.userId, this.configurationRevision)?.revision !==
+            pending.grantRevision)
+      ) {
+        this.pending.delete(id);
+      }
+    }
+    return this.changes ? [] : [...this.pending.values()];
+  }
+
+  private dropPending(userId: string): void {
+    for (const [id, item] of this.pending) if (item.userId === userId) this.pending.delete(id);
+  }
+
+  private async workspaceOptions() {
+    const options = await this.sessions.listCreateOptions?.().catch(() => undefined);
+    return (options?.workspaces ?? []).slice(0, 25).flatMap(({ path }) => {
+      try {
+        const id = this.workspaces.register(path);
+        const name = basenameForDisplay(path);
+        return [{ path, id, name, label: `${name} · ${id.slice(-8)}` }];
+      } catch {
+        return [];
+      }
+    });
+  }
+
+  private sessionPath(id: string): string {
+    return `/${normalizeCloudSessionId(id)}/messages`;
+  }
+
+  private async reply(sessionId: string, revision: number, message: string): Promise<void> {
+    const { credentials } = this.registry.mailboxState();
+    if (!credentials || this.changes || revision !== this.configurationRevision) return;
+    try {
+      const result = cloudSession
+        .pick({ session_id: true, org_id: true })
+        .parse(
+          await this.request(
+            credentials,
+            this.sessionPath(sessionId),
+            this.lifetime.signal,
+            message,
+          ),
+        );
+      if (
+        result.org_id !== credentials.orgId ||
+        this.sessionPath(result.session_id) !== this.sessionPath(sessionId)
+      ) {
+        throw new Error('Unexpected mailbox reply');
+      }
+    } catch {
+      this.audit('reply_failed');
+    }
+  }
+
+  private async request(
+    credentials: NonNullable<MailboxState['credentials']>,
+    suffix: string,
+    signal: AbortSignal,
+    message?: string,
+  ) {
+    const response = await this.fetchCloud(
+      `https://api.devin.ai/v3/organizations/${credentials.orgId}/sessions${suffix}`,
+      {
+        method: message ? 'POST' : 'GET',
+        redirect: 'error',
+        signal: AbortSignal.any([signal, this.lifetime.signal, AbortSignal.timeout(10_000)]),
+        headers: {
+          Authorization: `Bearer ${credentials.pat}`,
+          Accept: 'application/json',
+          ...(message ? { 'Content-Type': 'application/json' } : {}),
+        },
+        ...(message ? { body: JSON.stringify({ message }) } : {}),
+      },
+    );
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error('Mailbox request failed');
+    }
+    return boundedJson(response);
+  }
+}

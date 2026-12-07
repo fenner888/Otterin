@@ -11,6 +11,7 @@ import {
 import { z } from 'zod';
 
 import type { SecretStore } from './secret-store';
+import { mailboxStateSchema, type MailboxState } from './bot-mailbox-schema';
 import {
   devicePermissionUpdateSchema,
   revokeDeviceRecord,
@@ -53,6 +54,7 @@ const bridgeStateSchema = z
     sessionHandleKey: base64UrlSchema.length(43),
     devices: z.array(deviceRecordSchema).max(100),
     tlsIdentity: tlsIdentitySchema.optional(),
+    mailbox: mailboxStateSchema.optional(),
   })
   .strict()
   .superRefine((value, context) => {
@@ -97,6 +99,7 @@ function cloneState(state: DesktopBridgeState): DesktopBridgeState {
     ...state,
     devices: state.devices.map(cloneDevice),
     tlsIdentity: state.tlsIdentity ? { ...state.tlsIdentity } : undefined,
+    ...(state.mailbox ? { mailbox: structuredClone(state.mailbox) } : {}),
   };
 }
 
@@ -300,6 +303,19 @@ export class PersistentDeviceRegistry implements PairingDeviceRegistry {
 
   bridgeState(): DesktopBridgeState {
     return cloneState(this.state);
+  }
+
+  mailboxState(): MailboxState {
+    return this.state.mailbox ? structuredClone(this.state.mailbox) : { grants: [], processed: [] };
+  }
+
+  updateMailbox(change: (current: MailboxState) => MailboxState | undefined): Promise<boolean> {
+    return this.enqueue(async () => {
+      const next = change(this.mailboxState());
+      if (!next) return false;
+      await this.commit({ ...this.state, mailbox: next });
+      return true;
+    });
   }
 
   private async commit(nextState: DesktopBridgeState): Promise<void> {

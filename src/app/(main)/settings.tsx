@@ -9,6 +9,7 @@ import { useConnections } from '@auth/ConnectionContext';
 import { CloudAccessSettings } from '@auth/CloudAccessSettings';
 import { disconnectCloud, useCloudAccess } from '@auth/cloudAccess';
 import { computerTransportLabel } from '@auth/pairedComputers';
+import { BotMailboxSettings } from '@components/BotMailboxSettings';
 import { branding } from '@lib/branding';
 import { confirmAction } from '@lib/confirm';
 import { purgeUserScopedStorage } from '@lib/localUserData';
@@ -116,6 +117,7 @@ export default function SettingsScreen() {
             </View>
           )}
           <CloudAccessSettings />
+          {cloudEnabled && computers.length > 0 && <BotMailboxSettings computers={computers} />}
         </View>
 
         <Text className="text-text-low text-text12 font-medium uppercase mb-2">Appearance</Text>
