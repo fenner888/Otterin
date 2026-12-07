@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { Image, View } from 'react-native';
-import { fireEvent, render, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render } from '@testing-library/react-native';
 
 jest.mock('expo-router', () => ({
   useRouter: () => ({ push: jest.fn() }),
@@ -38,9 +38,14 @@ describe('Welcome screen', () => {
     useCloudAccess.setState({ enabled: true, ready: true });
     jest.mocked(deleteSecret).mockRejectedValueOnce(new Error('Keychain unavailable'));
     const screen = render(<WelcomeScreen />);
-    fireEvent.press(screen.getByLabelText('Cloud access'));
-    fireEvent.press(await screen.findByText('Retry removing credentials'));
-    await waitFor(() => expect(screen.queryByText('Retry removing credentials')).toBeNull());
+    await act(async () => {
+      fireEvent.press(screen.getByLabelText('Cloud access'));
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent(/Cloud credentials could not be removed/);
+    await act(async () => {
+      fireEvent.press(screen.getByText('Retry removing credentials'));
+    });
+    expect(screen.queryByText('Retry removing credentials')).toBeNull();
     expect(screen.queryByLabelText('Cloud access')).toBeNull();
     expect(deleteSecret).toHaveBeenLastCalledWith('otterin.cloud.pat.v1');
     expect(deleteSecret).toHaveBeenCalledTimes(2);
