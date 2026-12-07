@@ -37,6 +37,16 @@ describe('macOS Connector lifecycle', () => {
     expect(updaterSource).toContain('UInt32(RENAME_SWAP)');
   });
 
+  it('blocks manual requests during a rate limit and rechecks after the retry deadline', () => {
+    expect(connectorSource).toContain('guard !isCheckingUpdate, !isInstallingUpdate, updateRetryDate == nil');
+    expect(connectorSource).toContain('.disabled(model.updateRetryDate != nil)');
+    expect(connectorSource).toMatch(/ConnectorUpdater\.retryDate\(for: http\)[\s\S]*?scheduleUpdateRetry\(at: retryDate\)/);
+    expect(connectorSource).toContain('GitHub has temporarily limited update checks. Connector will retry at');
+    expect(connectorSource).toMatch(
+      /try await ConnectorUpdater\.waitToRetry\(at: date\)\s+guard let self else \{ return \}\s+self\.updateRetryDate = nil\s+self\.checkForUpdate\(\)/,
+    );
+  });
+
   const itOnMac = process.platform === 'darwin' ? it : it.skip;
   itOnMac('typechecks the full Apple Silicon Connector with the updater', () => {
     const sourceDirectory = resolve(__dirname, '../../connector/macos');
@@ -74,6 +84,7 @@ describe('macOS Connector lifecycle', () => {
       const run = spawnSync(executable, [], { encoding: 'utf8', timeout: 10_000 });
       expect({ status: run.status, stderr: run.stderr }).toEqual({ status: 0, stderr: '' });
       expect(run.stdout).toContain('PASS release selection, redirect policy, version comparison and SHA-256');
+      expect(run.stdout).toContain('PASS GitHub rate limits and delayed retry');
     } finally {
       rmSync(work, { recursive: true, force: true });
     }

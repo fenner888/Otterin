@@ -115,6 +115,7 @@ private final class ConnectorModel: ObservableObject {
     @Published var showingUninstallConfirmation = false
     @Published var availableUpdate: ConnectorRelease?
     @Published var isCheckingUpdate = false
+    @Published private(set) var updateRetryDate: Date?
     @Published var updateCheckMessage: String?
     @Published var isInstallingUpdate = false
     @Published var updateInstallFailed = CommandLine.arguments.contains(ConnectorUpdater.failureArgument)
@@ -150,7 +151,7 @@ private final class ConnectorModel: ObservableObject {
     }
 
     func checkForUpdate() {
-        guard !isCheckingUpdate, !isInstallingUpdate else { return }
+        guard !isCheckingUpdate, !isInstallingUpdate, updateRetryDate == nil else { return }
         isCheckingUpdate = true
         updateCheckMessage = nil
         let installedVersion = currentVersion
@@ -160,6 +161,10 @@ private final class ConnectorModel: ObservableObject {
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("DevinX-Connector/\(installedVersion)", forHTTPHeaderField: "User-Agent")
         URLSession.shared.dataTask(with: request) { [weak self] data, response, _ in
+            if let http = response as? HTTPURLResponse, let retryDate = ConnectorUpdater.retryDate(for: http) {
+                Task { @MainActor in self?.scheduleUpdateRetry(at: retryDate) }
+                return
+            }
             guard
                 let data,
                 let http = response as? HTTPURLResponse,
@@ -185,6 +190,19 @@ private final class ConnectorModel: ObservableObject {
                     : "You are up to date."
             }
         }.resume()
+    }
+
+    private func scheduleUpdateRetry(at date: Date) {
+        updateRetryDate = date
+        isCheckingUpdate = false
+        availableUpdate = nil
+        updateCheckMessage = "GitHub has temporarily limited update checks. Connector will retry at \(date.formatted(date: .abbreviated, time: .standard))."
+        Task { [weak self] in
+            try await ConnectorUpdater.waitToRetry(at: date)
+            guard let self else { return }
+            self.updateRetryDate = nil
+            self.checkForUpdate()
+        }
     }
 
     func openAvailableUpdate() {
@@ -756,6 +774,7 @@ private struct ConnectorView: View {
                                 model.checkForUpdate()
                             }
                             .disabled(model.isCheckingUpdate || model.isInstallingUpdate)
+                            .disabled(model.updateRetryDate != nil)
                             .accessibilityLabel("Check for Otterin Connector updates")
                         }
                         if let message = model.updateCheckMessage {

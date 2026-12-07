@@ -55,6 +55,40 @@ enum ConnectorUpdater {
         "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com",
     ]
 
+    static func retryDate(for response: HTTPURLResponse, now: Date = Date()) -> Date? {
+        let remaining = response.value(forHTTPHeaderField: "X-RateLimit-Remaining")
+        let retryAfter = response.value(forHTTPHeaderField: "Retry-After")
+        guard response.statusCode == 429 ||
+            (response.statusCode == 403 && (remaining == "0" || retryAfter != nil))
+        else { return nil }
+
+        var deadlines: [Date] = []
+        if let retryAfter {
+            if let seconds = Int(retryAfter), seconds >= 0 {
+                deadlines.append(now.addingTimeInterval(TimeInterval(seconds)))
+            } else {
+                let formatter = DateFormatter()
+                formatter.locale = Locale(identifier: "en_US_POSIX")
+                formatter.timeZone = TimeZone(secondsFromGMT: 0)
+                formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+                if let date = formatter.date(from: retryAfter) { deadlines.append(date) }
+            }
+        }
+        if remaining == "0" || (response.statusCode == 429 && remaining == nil),
+            let reset = response.value(forHTTPHeaderField: "X-RateLimit-Reset"),
+            let seconds = Int(reset) {
+            deadlines.append(Date(timeIntervalSince1970: TimeInterval(seconds)))
+        }
+        return deadlines.filter { $0 > now }.max() ?? now.addingTimeInterval(60)
+    }
+
+    static func waitToRetry(at date: Date) async throws {
+        while date > Date() {
+            try await Task.sleep(for: .seconds(min(date.timeIntervalSinceNow, 86_400)))
+        }
+        try Task.checkCancellation()
+    }
+
     static func versionParts(_ value: String) -> [Int]? {
         let parts = value.split(separator: ".", omittingEmptySubsequences: false)
         guard parts.count == 3 else { return nil }
