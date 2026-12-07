@@ -191,6 +191,7 @@ const featuresResponseSchema = z
     permissionPrompts: z.boolean().optional(),
     sessionCancel: z.boolean().optional(),
     autoApprove: z.boolean().optional(),
+    autoApproveGranted: z.boolean().optional(),
     messageTimestamps: z.boolean().optional(),
     grants: z
       .object({
@@ -855,6 +856,9 @@ export class BridgeService {
     }
     if (authorization.request.method === 'bridge.features') {
       const body = bridgeFeaturesBodySchema.parse(authorization.request.body);
+      const autoApproveGranted = authorization.request.device.permissions.includes(
+        'session:auto-approve:configure',
+      );
       return {
         status: 200,
         body: featuresResponseSchema.parse({
@@ -876,8 +880,9 @@ export class BridgeService {
                   this.dependencies.sessions.cancelSession,
                 ),
                 autoApprove: Boolean(
-                  this.dependencies.sessions.isSessionAutoApproveSupported?.(),
+                  autoApproveGranted && this.dependencies.sessions.isSessionAutoApproveSupported?.(),
                 ),
+                autoApproveGranted,
               }
             : {}),
           ...(body.presentation === true

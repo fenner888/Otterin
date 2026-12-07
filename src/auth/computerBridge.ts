@@ -121,6 +121,7 @@ export const computerBridgeFeaturesSchema = z
     permissionPrompts: z.boolean().optional(),
     sessionCancel: z.boolean().optional(),
     autoApprove: z.boolean().optional(),
+    autoApproveGranted: z.boolean().optional(),
   })
   .passthrough();
 const computerGrantsSchema = z

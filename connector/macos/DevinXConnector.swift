@@ -28,6 +28,7 @@ private struct ConnectorDevice: Decodable, Identifiable {
     let allowSessionContent: Bool
     let allowSessionPrompt: Bool
     let allowSessionCreate: Bool
+    let allowSessionAutoApprove: Bool?
     var id: String { deviceId }
 }
 
@@ -279,7 +280,8 @@ private final class ConnectorModel: ObservableObject {
         _ device: ConnectorDevice,
         content: Bool? = nil,
         prompt: Bool? = nil,
-        create: Bool? = nil
+        create: Bool? = nil,
+        autoApprove: Bool? = nil
     ) {
         send([
             "version": ipcVersion,
@@ -288,6 +290,7 @@ private final class ConnectorModel: ObservableObject {
             "allowSessionContent": content ?? device.allowSessionContent,
             "allowSessionPrompt": prompt ?? device.allowSessionPrompt,
             "allowSessionCreate": create ?? device.allowSessionCreate,
+            "allowSessionAutoApprove": autoApprove ?? (device.allowSessionAutoApprove == true),
         ])
     }
 
@@ -779,6 +782,11 @@ private struct ConnectorView: View {
                                     Toggle("Create new sessions", isOn: Binding(
                                         get: { device.allowSessionCreate },
                                         set: { model.updateDevice(device, create: $0) }
+                                    ))
+                                    .disabled(device.status != "active")
+                                    Toggle("Allow auto-approve", isOn: Binding(
+                                        get: { device.allowSessionAutoApprove == true },
+                                        set: { model.updateDevice(device, autoApprove: $0) }
                                     ))
                                     .disabled(device.status != "active")
                                     if device.status == "active" {

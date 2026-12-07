@@ -179,6 +179,14 @@ export function authorizeRequest(
   if (!bodyResult.success) return invalidRequest();
   const permission = permissionByMethod[envelope.method];
   if (!device.permissions.includes(permission)) return notFound('authorization');
+  if (
+    (envelope.method === 'session.prompt' || envelope.method === 'session.create') &&
+    'autoApprove' in bodyResult.data &&
+    bodyResult.data.autoApprove !== undefined &&
+    !device.permissions.includes('session:auto-approve:configure')
+  ) {
+    return notFound('authorization');
+  }
   if (!sessionIsAllowed(envelope.method, bodyResult.data, device)) {
     return notFound('authorization');
   }

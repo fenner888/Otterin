@@ -26,6 +26,7 @@ const bridgePermissionSchema = z.enum([
   'session:content:read',
   'session:prompt:send',
   'session:create',
+  'session:auto-approve:configure',
 ]);
 
 export const pairedComputerCredentialSchema = z
