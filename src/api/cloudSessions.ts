@@ -13,6 +13,10 @@ const botIdSchema = z
   .string()
   .regex(/^bot-[A-Za-z0-9_-]+$/)
   .max(128);
+const serviceUserIdSchema = z
+  .string()
+  .regex(/^service-user-[A-Za-z0-9_-]+$/)
+  .max(128);
 const cursorSchema = z.string().min(1).max(4096);
 const handoffTextSchema = z
   .string()
@@ -32,6 +36,7 @@ const cloudSessionSchema = z.object({
   status_detail: z.string().nullish(),
   user_id: z.string().nullish(),
   bot_id: z.string().nullish(),
+  service_user_id: z.string().nullish(),
 });
 
 const cloudMessageSchema = z.object({
@@ -109,10 +114,12 @@ export async function sendCloudHandoff(
 
 export function cloudBotId(session: CloudSession): string | undefined {
   if (session.user_id === frankie.userId) return frankie.botId;
-  for (const candidate of [session.bot_id, session.user_id]) {
+  for (const candidate of [session.bot_id, session.service_user_id, session.user_id]) {
     const parsed = botIdSchema.safeParse(candidate);
     if (parsed.success) return parsed.data;
   }
+  const serviceUser = serviceUserIdSchema.safeParse(session.service_user_id);
+  if (serviceUser.success) return serviceUser.data;
 }
 
 export function cloudSessionStatus(session: CloudSession): string {
@@ -158,7 +165,7 @@ export function cloudSessionStatus(session: CloudSession): string {
 export function cloudWebUrl(value: string): string | undefined {
   try {
     const url = new URL(value);
-    if (url.origin === 'https://app.devin.ai' && !url.username && !url.password) {
+    if (url.protocol === 'https:' && url.host === 'app.devin.ai' && !url.username && !url.password) {
       return url.toString();
     }
   } catch {

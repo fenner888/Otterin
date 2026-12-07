@@ -68,7 +68,13 @@ describe('Cloud access', () => {
     expect(useCloudAccess.getState().enabled).toBe(true);
     expect(fetchMock).not.toHaveBeenCalled();
     fetchMock
-      .mockResolvedValueOnce(json({ items: [example], has_next_page: true, end_cursor: 'a?b' }))
+      .mockResolvedValueOnce(
+        json({
+          items: [{ ...example, user_id: null, service_user_id: 'service-user-test' }],
+          has_next_page: true,
+          end_cursor: 'a?b',
+        }),
+      )
       .mockResolvedValueOnce(json({ items: [] }))
       .mockResolvedValueOnce(json(example))
       .mockResolvedValueOnce(
@@ -77,6 +83,10 @@ describe('Cloud access', () => {
       .mockResolvedValueOnce(json({ items: [{ ...example, status: 123 }] }));
 
     const first = await listCloudSessions();
+    const [serviceSession] = first.items;
+    if (!serviceSession) throw new Error('Expected a service user session.');
+    expect(cloudBotId(serviceSession)).toBe('service-user-test');
+    expect(cloudBotId({ ...serviceSession, bot_id: 'bot-456' })).toBe('bot-456');
     await expect(listCloudSessions(first.end_cursor ?? undefined)).resolves.toEqual({
       items: [],
       has_next_page: false,
@@ -89,6 +99,9 @@ describe('Cloud access', () => {
     expect(cloudWebUrl(detail.url)).toBe(example.url);
     expect(cloudWebUrl('https://app.devin.ai.example.com/sessions/a')).toBeUndefined();
     expect(cloudWebUrl('https://foo@app.devin.ai/sessions/a')).toBeUndefined();
+    expect(cloudWebUrl('blob:https://app.devin.ai/session')).toBeUndefined();
+    expect(cloudWebUrl('http://app.devin.ai/sessions/a')).toBeUndefined();
+    expect(cloudWebUrl('https://app.devin.ai:444/sessions/a')).toBeUndefined();
     await expect(listCloudMessages('devin-abcdef')).resolves.toMatchObject({
       items: [{ message: 'Hi' }],
     });

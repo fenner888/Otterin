@@ -11,7 +11,8 @@ Cloud access is off.
   Cloud credentials are not reused. Turning the switch off signs out, deletes
   the record, aborts in-flight requests and evicts Cloud data from memory.
   Wipe all local data also deletes the Cloud record. Sign-out does not revoke
-  the PAT at Devin and does not touch the Local pairing.
+  the PAT at Devin and does not touch the Local pairing. If no computer
+  remains paired, the welcome screen still offers Cloud sign-out.
 - Sessions exposes Local and Cloud sources after opt-in. Cloud uses
   the [organization-scoped v3 API](https://docs.devin.ai/api-reference/personal-access-tokens)
   for paginated session lists and read-only session detail/messages. A
