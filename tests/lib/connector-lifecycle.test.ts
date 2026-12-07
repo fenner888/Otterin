@@ -15,6 +15,13 @@ const updaterSourcePath = resolve(__dirname, '../../connector/macos/ConnectorUpd
 const updaterSource = readFileSync(updaterSourcePath, 'utf8');
 
 describe('macOS Connector lifecycle', () => {
+  it('displays the grant validation error and gates Save as well as IPC submission', () => {
+    expect(connectorSource).toContain('Bot ID must start with bot-');
+    expect(connectorSource).toMatch(
+      /let validationError = grantError\(workspaces: mailbox\.workspaces\)[\s\S]*?Text\(validationError\)[\s\S]*?Button\("Save grant"\)[\s\S]*?guard grantError\(workspaces: mailbox\.workspaces\) == nil else \{ return \}[\s\S]*?model\.mailboxCommand\("mailbox_grant"[\s\S]*?\.disabled\(validationError != nil\)/,
+    );
+  });
+
   it('offers explicit in-app installation and an official release page on failure', () => {
     expect(connectorSource).toContain('"Check for updates"');
     expect(connectorSource).toContain('.disabled(model.isCheckingUpdate || model.isInstallingUpdate)');
