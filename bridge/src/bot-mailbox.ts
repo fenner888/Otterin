@@ -166,6 +166,21 @@ export class BotMailbox {
 
   async configure(input: unknown): Promise<void> {
     const credentials = mailboxCredentialsSchema.parse(input);
+    if (this.lifetime.signal.aborted) throw new Error('Mailbox stopped');
+    const { items } = sessionPage.parse(
+      await this.request(credentials, '?first=1', this.lifetime.signal),
+    );
+    if (
+      items.some(
+        (session) =>
+          session.org_id !== null &&
+          session.org_id !== undefined &&
+          session.org_id !== credentials.orgId,
+      )
+    ) {
+      throw new Error('Unexpected mailbox organization');
+    }
+    if (this.lifetime.signal.aborted) throw new Error('Mailbox stopped');
     ++this.configurationRevision;
     ++this.changes;
     this.pollController?.abort();

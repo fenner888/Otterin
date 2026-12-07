@@ -62,8 +62,13 @@ async function fixture(path = '/Users/tester/workspace') {
   let messages: unknown[] = [];
   const replies: string[] = [];
   const fetchCloud = jest.fn(async (url: string, init?: RequestInit) => {
-    expect(url.startsWith(`https://api.devin.ai/v3/organizations/${ORG}/sessions`)).toBe(true);
+    expect(url.startsWith('https://api.devin.ai/v3/organizations/')).toBe(true);
     expect(init?.redirect).toBe('error');
+    if (url.endsWith('?first=1')) {
+      return url.includes(`/${ORG}/`)
+        ? Response.json({ items: [], has_next_page: false })
+        : new Response(null, { status: 403 });
+    }
     if (init?.method === 'POST') {
       replies.push((JSON.parse(String(init.body)) as { message: string }).message);
       return Response.json({ org_id: ORG, session_id: SESSION });
@@ -105,6 +110,7 @@ async function fixture(path = '/Users/tester/workspace') {
   }
   async function enable() {
     await mailbox.configure(credentials);
+    fetchCloud.mockClear();
     await mailbox.grant(grant);
     now += 10_000;
     sessions = [session()];
@@ -200,6 +206,7 @@ describe('shared Bot mailbox', () => {
     const f = await fixture();
     await f.mailbox.poll();
     await f.mailbox.configure(f.credentials);
+    f.fetchCloud.mockClear();
     await f.mailbox.poll();
     await f.mailbox.grant(f.grant);
     f.setTime(f.grant.expiresAt);
@@ -328,5 +335,17 @@ describe('shared Bot mailbox', () => {
     await f.mailbox.disconnect();
     expect(f.registry.mailboxState()).toEqual({ grants: [], processed: [] });
     expect((await f.mailbox.view()).configured).toBe(false);
+  });
+
+  it('preserves existing credentials and grants when a replacement organization fails validation', async () => {
+    const f = await fixture();
+    await f.enable();
+    await expect(f.mailbox.configure({ ...f.credentials, orgId: 'org-typo' })).rejects.toThrow(
+      'Mailbox request failed',
+    );
+    expect(f.registry.mailboxState()).toMatchObject({
+      credentials: f.credentials,
+      grants: [f.grant],
+    });
   });
 });
