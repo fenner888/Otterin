@@ -247,16 +247,26 @@ describe('Cloud access', () => {
       repo_path: 'fenner888/Push',
       repo_full_name: null,
     };
+    const longFullName = `gitlab.example.com/${'subgroup/'.repeat(30)}repo`;
+    const repoLong = {
+      provider_repository_id: 'repo-3',
+      git_connection_id: 'conn-2',
+      git_connection_host: 'gitlab.example.com',
+      repo_name: 'repo',
+      repo_path: longFullName,
+      repo_full_name: longFullName,
+    };
     fetchMock
       .mockResolvedValueOnce(
-        json({ items: [repoWithFullName], has_next_page: true, end_cursor: 'next/1' }),
+        json({ items: [repoWithFullName, repoLong], has_next_page: true, end_cursor: 'next/1' }),
       )
       .mockResolvedValueOnce(json({ items: [repoFallback], has_next_page: false }))
       .mockResolvedValueOnce({ ok: false, status: 500 } as Response);
 
     const first = await listCloudRepositories();
-    expect(first.items).toHaveLength(1);
+    expect(first.items).toHaveLength(2);
     expect(cloudRepositoryIdentifier(first.items[0]!)).toBe('fenner888/Otterin');
+    expect(cloudRepositoryIdentifier(first.items[1]!)).toBe(longFullName);
 
     const second = await listCloudRepositories(first.end_cursor ?? undefined);
     expect(cloudRepositoryIdentifier(second.items[0]!)).toBe('fenner888/Push');

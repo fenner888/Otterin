@@ -38,12 +38,12 @@ const cloudMessageSchema = z.object({
 });
 
 const cloudRepositorySchema = z.object({
-  provider_repository_id: z.string().min(1).max(256),
-  git_connection_id: z.string().min(1).max(256),
-  git_connection_host: z.string().min(1).max(256).nullish(),
-  repo_name: z.string().min(1).max(256),
-  repo_path: z.string().min(1).max(256),
-  repo_full_name: z.string().min(1).max(256).nullish(),
+  provider_repository_id: z.string().min(1).max(2048),
+  git_connection_id: z.string().min(1).max(2048),
+  git_connection_host: z.string().min(1).max(2048).nullish(),
+  repo_name: z.string().min(1).max(2048),
+  repo_path: z.string().min(1).max(2048),
+  repo_full_name: z.string().min(1).max(2048).nullish(),
 });
 
 function pageSchema<T extends z.ZodTypeAny>(item: T) {
