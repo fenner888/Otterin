@@ -6,6 +6,7 @@ struct ConnectorUpdaterHarness {
     static func main() async throws {
         try await checkRateLimitRetry()
         checkInstallDiagnostics()
+        try checkInstallLocations()
         let tag = "connector-v0.1.19"
         let name = "Otterin-Connector-0.1.19-macos-arm64.dmg"
         let url = URL(string: "https://github.com/fenner888/Otterin/releases/tag/\(tag)")!
@@ -52,6 +53,65 @@ struct ConnectorUpdaterHarness {
         try Data("tampered".utf8).write(to: image)
         precondition((try? ConnectorUpdater.verifyChecksum(of: image, sidecar: sidecar)) == nil)
         print("PASS release selection, redirect policy, version comparison and SHA-256")
+    }
+
+    static func checkInstallLocations() throws {
+        let files = FileManager.default
+        let root = try ConnectorUpdater.privateDirectory(in: files.temporaryDirectory.resolvingSymlinksInPath())
+        defer { try? files.removeItem(at: root) }
+        let shared = root.appendingPathComponent("shared")
+        let home = root.appendingPathComponent("home")
+        let account = home.appendingPathComponent("Applications")
+        let source = shared.appendingPathComponent("Otterin Connector.app")
+        let personal = account.appendingPathComponent("Otterin Connector.app")
+        try files.createDirectory(at: source, withIntermediateDirectories: true)
+        try files.createDirectory(at: home, withIntermediateDirectories: false)
+        func location() -> ConnectorUpdater.InstallLocation {
+            ConnectorUpdater.preflight(source: source, sharedDirectory: shared, accountDirectory: account)
+        }
+        precondition(location() == .inPlace)
+        if geteuid() != 0 {
+            precondition(chmod(shared.path, 0o555) == 0)
+            defer { precondition(chmod(shared.path, 0o755) == 0) }
+            precondition(location() == .personal)
+            precondition(!files.fileExists(atPath: account.path))
+            try files.createSymbolicLink(at: account, withDestinationURL: shared)
+            precondition(location() == .unavailable)
+            try files.removeItem(at: account)
+            precondition(chmod(shared.path, 0o755) == 0)
+            precondition(chmod(source.path, 0o555) == 0)
+            defer { precondition(chmod(source.path, 0o755) == 0) }
+            precondition(location() == .personal)
+        }
+
+        let copies: [(String?, Bool, ConnectorUpdater.PersonalCopy)] = [
+            (nil, false, .absent), ("0.1.21", true, .replace),
+            ("0.1.22", true, .reuse), ("0.1.23", true, .reuse),
+        ]
+        for (version, exists, expected) in copies {
+            let decision = try ConnectorUpdater.personalCopy(existingVersion: version, entryExists: exists, releaseVersion: "0.1.22")
+            precondition(decision == expected)
+        }
+        precondition((try? ConnectorUpdater.personalCopy(existingVersion: nil, entryExists: true, releaseVersion: "0.1.22")) == nil)
+        precondition(!ConnectorUpdater.canRegisterPersonalLoginItem(from: source, target: personal))
+        precondition(ConnectorUpdater.canRegisterPersonalLoginItem(from: personal, target: personal))
+
+        try files.createDirectory(at: account, withIntermediateDirectories: false)
+        let transaction = try ConnectorUpdater.createTransaction(in: account)
+        let helper = Process()
+        helper.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        helper.arguments = ["30"]
+        helper.standardInput = transaction.lock
+        try helper.run()
+        try transaction.lock.close()
+        let removedLiveStage = ConnectorUpdater.cleanInterruptedInstalls(in: account)
+        helper.terminate()
+        helper.waitUntilExit()
+        precondition(!removedLiveStage)
+        precondition(ConnectorUpdater.cleanInterruptedInstalls(in: account))
+        precondition(!files.fileExists(atPath: transaction.directory.path))
+        precondition(files.fileExists(atPath: source.path))
+        print("PASS install preflight, personal copy policy, interruption cleanup and login-item target")
     }
 
     static func checkInstallDiagnostics() {

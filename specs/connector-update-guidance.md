@@ -10,7 +10,10 @@ live release discovery.
   or change compatibility, pairing, permissions or networking.
 - On Mac, **Check for updates** bypasses cached release responses. **Install
   update** verifies the official DMG and app, installs the update, and restarts
-  Connector without changing pairing. On failure, **Open release page** offers
+  Connector without changing pairing. If a user cannot replace the shared
+  copy, **Install for my account** explains that the verified update opens from
+  **~/Applications**, keeping pairing and leaving the shared copy installed.
+  On failure, **Open release page** offers
   the manual signed-DMG path. Users on older versions without this button must
   install an updater-capable version manually once.
 - On Windows, **Check for updates** and **Install update** use Microsoft Store

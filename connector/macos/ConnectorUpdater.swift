@@ -1,3 +1,4 @@
+import AppKit
 import CryptoKit
 import Darwin
 import Foundation
@@ -39,6 +40,7 @@ enum ConnectorUpdateStage: String, Sendable {
     case release, temporaryDirectory, checksumDownload, imageDownload, checksum
     case installLocation, mount, signature, gatekeeper, version, staging, unmount
     case restartHelper, waitForExit, replaceApp, replaceAppPermission, reopenApp, restoreApp
+    case personalCopy, otherCopyRunning, loginItem
 
     func failureMessage(installDirectory: URL = Bundle.main.bundleURL.deletingLastPathComponent()) -> String {
         switch self {
@@ -47,19 +49,22 @@ enum ConnectorUpdateStage: String, Sendable {
         case .checksumDownload: return "Could not download the update checksum."
         case .imageDownload: return "Could not download the update disk image."
         case .checksum: return "The downloaded disk image did not match the release checksum."
-        case .installLocation: return "Connector cannot update from this location. Install it in Applications or in your own Applications folder."
+        case .installLocation: return "Connector cannot update from this location. Check that your Applications folder is writable, or ask your Mac administrator for help."
         case .mount: return "macOS could not open the update disk image."
         case .signature: return "The new app’s signature could not be verified."
         case .gatekeeper: return "macOS could not verify the new app with Gatekeeper."
         case .version: return "The app in the disk image does not match the newer release."
-        case .staging: return "Could not copy the update into the installed app’s folder."
+        case .staging: return "Could not stage the update in the destination folder."
         case .unmount: return "macOS could not eject the update disk image."
         case .restartHelper: return "Could not start the process that restarts Connector."
         case .waitForExit: return "Connector did not quit in time to install the update."
         case .replaceApp: return "Could not replace the installed app."
         case .replaceAppPermission: return "macOS denied permission to replace Connector. Quit Connector, then open the update disk image in Finder and drag Connector to its current folder: \(installDirectory.path)."
-        case .reopenApp: return "Could not reopen the new version. The previous app was restored."
+        case .reopenApp: return "Could not reopen the updated Connector. Reopen Connector to try again."
         case .restoreApp: return "Could not restore the previous version. Reinstall Connector from the official release page."
+        case .personalCopy: return "Connector could not use the copy in your Applications folder. It was not removed. Check that copy in Finder and try again."
+        case .otherCopyRunning: return "Quit the other running copy of Otterin Connector, then try again."
+        case .loginItem: return "Could not move the launch-at-login setting. Check Login Items in System Settings and try again."
         }
     }
 }
@@ -95,6 +100,15 @@ final class ConnectorUpdateRedirects: NSObject, URLSessionTaskDelegate, Sendable
 }
 
 enum ConnectorUpdater {
+    enum InstallLocation: String, Sendable {
+        case inPlace, personal, unavailable
+    }
+
+    struct PreparedInstall: Sendable {
+        let directory: URL
+        let lock: FileHandle
+    }
+
     private struct GitHubErrorResponse: Decodable {
         let message: String
     }
@@ -104,6 +118,9 @@ enum ConnectorUpdater {
     static let failureArgument = "--connector-update-failed"
     private static let releasePath = "/fenner888/Otterin/releases/"
     private static let stagingPrefix = ".otterin-update-"
+    private static let transactionPrefix = ".otterin-update-stage-"
+    private static let lockName = "lock"
+    private static let keepBackupName = "keep-backup"
     private static let stagedAppName = "Otterin Connector.app"
     private static let downloadHosts = [
         "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com",
@@ -124,8 +141,10 @@ enum ConnectorUpdater {
     static func restartFailureMessage(_ arguments: [String]) -> String? {
         guard let index = arguments.firstIndex(of: failureArgument) else { return nil }
         let next = arguments.index(after: index)
+        let isPersonal = arguments.dropFirst(next).dropFirst().first == InstallLocation.personal.rawValue
+        let folder = isPersonal ? personalDirectory : Bundle.main.bundleURL.deletingLastPathComponent()
         return (next < arguments.endIndex ? ConnectorUpdateStage(rawValue: arguments[next]) : nil)?
-            .failureMessage() ?? "Could not finish installing the update."
+            .failureMessage(installDirectory: folder) ?? "Could not finish installing the update."
     }
 
     static func retryDate(for response: HTTPURLResponse, body: Data?, now: Date = Date()) -> Date? {
@@ -267,12 +286,89 @@ enum ConnectorUpdater {
         return directory
     }
 
-    private static func installedApp() throws -> URL {
-        let app = Bundle.main.bundleURL.standardizedFileURL
-        guard app.pathExtension == "app", app.path == app.resolvingSymlinksInPath().path,
-            FileManager.default.isWritableFile(atPath: app.deletingLastPathComponent().path)
-        else { throw ConnectorUpdateError.invalidInstallation }
-        return app
+    static var personalDirectory: URL {
+        FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath()
+            .appendingPathComponent("Applications", isDirectory: true)
+    }
+
+    static var personalApp: URL {
+        personalDirectory.appendingPathComponent(stagedAppName, isDirectory: true)
+    }
+
+    static func canRegisterPersonalLoginItem(from app: URL, target: URL = personalApp) -> Bool {
+        app.standardizedFileURL.path == target.path
+    }
+
+    static func preflight(
+        source: URL = Bundle.main.bundleURL.standardizedFileURL,
+        sharedDirectory: URL = URL(fileURLWithPath: "/Applications", isDirectory: true),
+        accountDirectory: URL = personalDirectory
+    ) -> InstallLocation {
+        guard isAppDirectory(source) else { return .unavailable }
+        let parent = source.deletingLastPathComponent()
+        if canReplace(source) { return .inPlace }
+        guard parent.path == sharedDirectory.path,
+            directoryEntryExists(accountDirectory)
+                ? isWritableDirectory(accountDirectory)
+                : isWritableDirectory(accountDirectory.deletingLastPathComponent())
+        else { return .unavailable }
+        return .personal
+    }
+
+    private static func fileStatus(_ url: URL) -> stat? {
+        var info = stat()
+        return lstat(url.path, &info) == 0 ? info : nil
+    }
+
+    private static func directoryEntryExists(_ url: URL) -> Bool {
+        fileStatus(url) != nil || errno != ENOENT
+    }
+
+    private static func isDirectory(_ url: URL) -> Bool {
+        guard let info = fileStatus(url) else { return false }
+        return (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR) && url.path == url.resolvingSymlinksInPath().path
+    }
+
+    private static func isWritableDirectory(_ url: URL) -> Bool {
+        isDirectory(url) && access(url.path, W_OK | X_OK) == 0
+    }
+
+    private static func isAppDirectory(_ url: URL) -> Bool {
+        url.pathExtension == "app" && isDirectory(url)
+    }
+
+    private static func canReplace(_ url: URL) -> Bool {
+        let parent = url.deletingLastPathComponent()
+        guard isWritableDirectory(url), isWritableDirectory(parent),
+            let entry = fileStatus(url), let folder = fileStatus(parent),
+            entry.st_dev == folder.st_dev
+        else { return false }
+        let fixedFlags = UInt32(UF_IMMUTABLE | SF_IMMUTABLE | UF_APPEND | SF_APPEND)
+        return (entry.st_flags & fixedFlags) == 0 && (folder.st_flags & fixedFlags) == 0
+            && ((folder.st_mode & 0o1000) == 0 || folder.st_uid == getuid() || entry.st_uid == getuid())
+    }
+
+    private static func destination(for location: InstallLocation, source: URL, createDirectory: Bool = false) throws -> URL {
+        switch location {
+        case .inPlace:
+            guard preflight(source: source) == .inPlace else { throw ConnectorUpdateError.invalidInstallation }
+            return source
+        case .personal:
+            guard isAppDirectory(source), source.deletingLastPathComponent().path == "/Applications" else {
+                throw ConnectorUpdateError.invalidInstallation
+            }
+            if createDirectory, !directoryEntryExists(personalDirectory) {
+                do {
+                    try FileManager.default.createDirectory(at: personalDirectory, withIntermediateDirectories: false)
+                } catch {
+                    guard isWritableDirectory(personalDirectory) else { throw error }
+                }
+            }
+            guard isWritableDirectory(personalDirectory) else { throw ConnectorUpdateError.invalidInstallation }
+            return personalApp
+        case .unavailable:
+            throw ConnectorUpdateError.invalidInstallation
+        }
     }
 
     private static func applicationVersion(_ app: URL) -> String? {
@@ -294,16 +390,12 @@ enum ConnectorUpdater {
         return "anchor apple generic and identifier \"\(identifier)\" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"\(team)\""
     }
 
-    private static func verifyApp(_ candidate: URL, replacing installed: URL, expectedVersion: String) throws {
-        try stage(.version) {
-            guard let current = applicationVersion(installed), isNewer(expectedVersion, than: current)
-            else { throw ConnectorUpdateError.invalidInstallation }
-        }
+    private static func verifyIdentity(_ candidate: URL, against source: URL) throws {
         try stage(.signature) {
-            guard candidate.path == candidate.resolvingSymlinksInPath().path else {
+            guard isAppDirectory(candidate) else {
                 throw ConnectorUpdateError.invalidSignature
             }
-            let requirement = try signatureRequirement(for: installed)
+            let requirement = try signatureRequirement(for: source)
             try run("/usr/bin/codesign", ["--verify", "--deep", "--strict", candidate.path])
             try run("/usr/bin/codesign", ["--verify", "--strict", "-R", "=\(requirement)", candidate.path])
             guard Bundle(url: candidate)?.bundleIdentifier == Bundle.main.bundleIdentifier else {
@@ -313,18 +405,111 @@ enum ConnectorUpdater {
         try stage(.gatekeeper) {
             try run("/usr/sbin/spctl", ["--assess", "--type", "execute", candidate.path])
         }
+    }
+
+    private static func verifyApp(_ candidate: URL, replacing installed: URL, expectedVersion: String) throws {
+        try stage(.version) {
+            guard let current = applicationVersion(installed), isNewer(expectedVersion, than: current)
+            else { throw ConnectorUpdateError.invalidInstallation }
+        }
+        try verifyIdentity(candidate, against: installed)
         try stage(.version) {
             guard applicationVersion(candidate) == expectedVersion
             else { throw ConnectorUpdateError.invalidInstallation }
         }
     }
 
-    static func prepare(dmg: URL, checksum: URL, workspace: URL, version: String) throws -> URL {
+    enum PersonalCopy: Equatable {
+        case absent, replace, reuse
+    }
+
+    static func personalCopy(existingVersion: String?, entryExists: Bool, releaseVersion: String) throws -> PersonalCopy {
+        guard entryExists else { return .absent }
+        guard let existingVersion, versionParts(existingVersion) != nil, versionParts(releaseVersion) != nil else {
+            throw ConnectorUpdateError.invalidInstallation
+        }
+        return isNewer(releaseVersion, than: existingVersion) ? .replace : .reuse
+    }
+
+    private static func inspectPersonalCopy(_ target: URL, source: URL, version: String) throws -> PersonalCopy {
+        guard directoryEntryExists(target) else { return .absent }
+        return try stage(.personalCopy) {
+            guard isAppDirectory(target) else { throw ConnectorUpdateError.invalidInstallation }
+            try verifyIdentity(target, against: source)
+            let copy = try personalCopy(existingVersion: applicationVersion(target), entryExists: true, releaseVersion: version)
+            if copy == .replace, !canReplace(target) { throw ConnectorUpdateError.invalidInstallation }
+            return copy
+        }
+    }
+
+    static func createTransaction(in parent: URL) throws -> PreparedInstall {
+        let directory = parent.appendingPathComponent(transactionPrefix + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        let descriptor = open(directory.appendingPathComponent(lockName).path, O_CREAT | O_EXCL | O_RDWR | O_NOFOLLOW, 0o600)
+        let error: Int32
+        if descriptor == -1 {
+            error = errno
+        } else if flock(descriptor, LOCK_EX | LOCK_NB) == 0 {
+            return PreparedInstall(directory: directory, lock: FileHandle(fileDescriptor: descriptor, closeOnDealloc: true))
+        } else {
+            error = errno
+            close(descriptor)
+        }
+        try? FileManager.default.removeItem(at: directory)
+        throw ConnectorUpdateError.systemCallFailed(errno: error)
+    }
+
+    static func cleanInterruptedInstalls(in parent: URL) -> Bool {
+        guard isWritableDirectory(parent),
+            let children = try? FileManager.default.contentsOfDirectory(at: parent, includingPropertiesForKeys: [.creationDateKey])
+        else { return false }
+        var interrupted = false
+        for directory in children where transactionNameIsValid(directory.lastPathComponent) {
+            guard let info = fileStatus(directory), info.st_uid == getuid(),
+                (info.st_mode & 0o777) == 0o700, isDirectory(directory),
+                !directoryEntryExists(directory.appendingPathComponent(keepBackupName))
+            else { continue }
+            let descriptor = open(directory.appendingPathComponent(lockName).path, O_RDWR | O_NOFOLLOW | O_NONBLOCK)
+            if descriptor == -1 {
+                // A crash before the lock existed leaves only an empty directory.
+                guard errno == ENOENT, let created = try? directory.resourceValues(forKeys: [.creationDateKey]).creationDate,
+                    Date().timeIntervalSince(created) > 60 else { continue }
+                if rmdir(directory.path) == 0 { interrupted = true }
+                continue
+            }
+            var lockInfo = stat()
+            if fstat(descriptor, &lockInfo) == 0, lockInfo.st_uid == getuid(),
+                (lockInfo.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG), flock(descriptor, LOCK_EX | LOCK_NB) == 0,
+                !directoryEntryExists(directory.appendingPathComponent(keepBackupName)) {
+                do {
+                    try FileManager.default.removeItem(at: directory)
+                    interrupted = true
+                } catch {}
+            }
+            close(descriptor)
+        }
+        return interrupted
+    }
+
+    static func prepareExistingPersonal(version: String) throws -> PreparedInstall? {
+        guard directoryEntryExists(personalDirectory) else { return nil }
+        let source = Bundle.main.bundleURL.standardizedFileURL
+        let target = try stage(.installLocation) { try destination(for: .personal, source: source) }
+        guard try inspectPersonalCopy(target, source: source, version: version) == .reuse else { return nil }
+        return try stage(.staging) { try createTransaction(in: target.deletingLastPathComponent()) }
+    }
+
+    static func prepare(
+        dmg: URL, checksum: URL, workspace: URL, version: String, location: InstallLocation
+    ) throws -> PreparedInstall {
         #if !arch(arm64)
         throw ConnectorUpdateFailure(.installLocation, ConnectorUpdateError.invalidInstallation)
         #else
         try stage(.checksum) { try verifyChecksum(of: dmg, sidecar: checksum) }
-        let installed = try stage(.installLocation) { try installedApp() }
+        let installed = Bundle.main.bundleURL.standardizedFileURL
+        let target = try stage(.installLocation) {
+            try destination(for: location, source: installed, createDirectory: true)
+        }
         let mount = workspace.appendingPathComponent("mounted", isDirectory: true)
         try stage(.mount) { try FileManager.default.createDirectory(at: mount, withIntermediateDirectories: false) }
         // Resolve /var and other macOS system aliases before checking for candidate symlinks.
@@ -338,37 +523,56 @@ enum ConnectorUpdater {
         }
         let candidate = resolvedMount.appendingPathComponent(stagedAppName)
         try verifyApp(candidate, replacing: installed, expectedVersion: version)
-        let staging = try stage(.staging) { try privateDirectory(in: installed.deletingLastPathComponent()) }
+        let staging = try stage(.staging) { try createTransaction(in: target.deletingLastPathComponent()) }
         do {
-            let staged = staging.appendingPathComponent(stagedAppName)
+            let staged = staging.directory.appendingPathComponent(stagedAppName)
             try stage(.staging) { try FileManager.default.copyItem(at: candidate, to: staged) }
             try verifyApp(staged, replacing: installed, expectedVersion: version)
             try stage(.unmount) { try run("/usr/bin/hdiutil", ["detach", resolvedMount.path]) }
             mounted = false
             return staging
         } catch {
-            try? FileManager.default.removeItem(at: staging)
+            try? FileManager.default.removeItem(at: staging.directory)
             throw error
         }
         #endif
     }
 
-    static func launchHelper(staging: URL, version: String) throws {
+    static func launchHelper(staging: PreparedInstall, version: String, location: InstallLocation) throws {
         try stage(.restartHelper) {
             guard let executable = Bundle.main.executableURL else { throw ConnectorUpdateError.invalidInstallation }
-            let process = makeProcess(executable, [helperArgument, String(getpid()), staging.lastPathComponent, version])
+            let process = makeProcess(executable, [
+                helperArgument, String(getpid()), staging.directory.lastPathComponent, version, location.rawValue,
+            ])
+            // Keep the same flock across the parent-to-helper handoff.
+            process.standardInput = staging.lock
             try process.run()
         }
     }
 
-    static func apply(arguments: [String]) {
-        guard arguments.count == 3, let parent = Int32(arguments[0]), parent > 1,
-            arguments[1].hasPrefix(stagingPrefix),
-            UUID(uuidString: String(arguments[1].dropFirst(stagingPrefix.count))) != nil
+    private static func transactionNameIsValid(_ name: String) -> Bool {
+        name.hasPrefix(transactionPrefix) && UUID(uuidString: String(name.dropFirst(transactionPrefix.count))) != nil
+    }
+
+    private static func reopen(_ app: URL, arguments: [String] = []) throws {
+        try run("/usr/bin/open", ["-n", "-a", app.path] + (arguments.isEmpty ? [] : ["--args"] + arguments))
+    }
+
+    @MainActor
+    static func apply(arguments: [String], migrateLoginItem: () throws -> Void, restoreLoginItem: () -> Void) {
+        guard arguments.count == 4, let parent = Int32(arguments[0]), parent > 1,
+            transactionNameIsValid(arguments[1]), versionParts(arguments[2]) != nil,
+            let location = InstallLocation(rawValue: arguments[3]), location != .unavailable
         else { return }
-        guard let installed = try? stage(.installLocation, { try installedApp() }) else { return }
-        let staging = installed.deletingLastPathComponent().appendingPathComponent(arguments[1])
-        guard staging.path == staging.resolvingSymlinksInPath().path else { return }
+        let installed = Bundle.main.bundleURL.standardizedFileURL
+        let folder = (location == .personal ? personalApp : installed).deletingLastPathComponent()
+        let staging = folder.appendingPathComponent(arguments[1])
+        var inheritedLock = stat()
+        guard isDirectory(staging), let lock = fileStatus(staging.appendingPathComponent(lockName)),
+            lock.st_uid == getuid(), (lock.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG),
+            fstat(STDIN_FILENO, &inheritedLock) == 0, inheritedLock.st_ino == lock.st_ino,
+            inheritedLock.st_dev == lock.st_dev, flock(STDIN_FILENO, LOCK_EX | LOCK_NB) == 0
+        else { return }
         let candidate = staging.appendingPathComponent(stagedAppName)
         for _ in 0..<300 {
             if kill(parent, 0) == -1 && errno == ESRCH { break }
@@ -384,26 +588,53 @@ enum ConnectorUpdater {
             if !preserveBackup { try? FileManager.default.removeItem(at: staging) }
         }
         do {
-            try verifyApp(candidate, replacing: installed, expectedVersion: arguments[2])
-            try stage(.replaceApp) { try swap(installed, candidate) }
+            let version = arguments[2]
+            let target = try stage(.installLocation) { try destination(for: location, source: installed) }
+            try stage(.version) {
+                guard let current = applicationVersion(installed), isNewer(version, than: current)
+                else { throw ConnectorUpdateError.invalidInstallation }
+            }
+            if let identifier = Bundle.main.bundleIdentifier,
+                NSRunningApplication.runningApplications(withBundleIdentifier: identifier).contains(where: {
+                    $0.processIdentifier != getpid() && !$0.isTerminated
+                }) {
+                throw ConnectorUpdateFailure(.otherCopyRunning, ConnectorUpdateError.invalidInstallation)
+            }
+            let copy = location == .personal ? try inspectPersonalCopy(target, source: installed, version: version) : .replace
+            if copy != .reuse {
+                try verifyApp(candidate, replacing: installed, expectedVersion: version)
+                try stage(.replaceApp) {
+                    if copy == .replace { try swap(target, candidate) }
+                    else { try rename(candidate, to: target, flags: UInt32(RENAME_EXCL)) }
+                }
+            }
             do {
-                try stage(.reopenApp) { try run("/usr/bin/open", ["-n", "-a", installed.path]) }
+                if location == .personal { try stage(.loginItem, migrateLoginItem) }
+                try stage(.reopenApp) { try reopen(target) }
             } catch {
-                preserveBackup = true
-                try stage(.restoreApp) { try swap(installed, candidate) }
-                preserveBackup = false
+                if location == .personal { restoreLoginItem() }
+                if copy == .replace {
+                    preserveBackup = true
+                    try? Data().write(to: staging.appendingPathComponent(keepBackupName))
+                    try stage(.restoreApp) { try swap(target, candidate) }
+                    preserveBackup = false
+                } else if copy == .absent {
+                    try stage(.restoreApp) { try rename(target, to: candidate, flags: UInt32(RENAME_EXCL)) }
+                }
                 throw error
             }
         } catch {
-            if !preserveBackup {
-                let reason = (error as? ConnectorUpdateFailure)?.stage.rawValue ?? ""
-                try? run("/usr/bin/open", ["-n", "-a", installed.path, "--args", failureArgument, reason])
-            }
+            let reason = (error as? ConnectorUpdateFailure)?.stage.rawValue ?? ""
+            try? reopen(installed, arguments: [failureArgument, reason, location.rawValue])
         }
     }
 
     private static func swap(_ first: URL, _ second: URL) throws {
-        guard renameatx_np(AT_FDCWD, first.path, AT_FDCWD, second.path, UInt32(RENAME_SWAP)) == 0 else {
+        try rename(first, to: second, flags: UInt32(RENAME_SWAP))
+    }
+
+    private static func rename(_ first: URL, to second: URL, flags: UInt32) throws {
+        guard renameatx_np(AT_FDCWD, first.path, AT_FDCWD, second.path, flags) == 0 else {
             throw ConnectorUpdateError.systemCallFailed(errno: errno)
         }
     }

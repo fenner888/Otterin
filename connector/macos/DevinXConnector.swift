@@ -10,6 +10,51 @@ private let keychainService = "com.devinx.desktop-bridge"
 private let keychainAccount = "bridge-state-v1"
 private let sameBotRequests = "Two requests come from the same Bot; allow them one at a time"
 
+@MainActor
+private struct ConnectorLoginItemTransfer {
+    private static let pendingKey = "ConnectorRegisterPersonalLoginItem"
+    private let previouslyPending = UserDefaults.standard.bool(forKey: ConnectorLoginItemTransfer.pendingKey)
+    private var removed = false
+
+    private static func setPending(_ pending: Bool) {
+        UserDefaults.standard.set(pending, forKey: pendingKey)
+        _ = UserDefaults.standard.synchronize()
+    }
+
+    mutating func removeSharedRegistration() throws {
+        let service = SMAppService.mainApp
+        let previous = service.status
+        guard previous == .enabled || previous == .requiresApproval else { return }
+        if previous == .enabled { Self.setPending(true) }
+        do {
+            try service.unregister()
+            removed = true
+        } catch {
+            Self.setPending(previouslyPending)
+            throw error
+        }
+    }
+
+    func restoreSharedRegistration() {
+        guard removed else { return }
+        Self.setPending(previouslyPending)
+        do { try SMAppService.mainApp.register() }
+        catch { _ = ConnectorUpdateFailure(.loginItem, error) }
+    }
+
+    static func finishInPersonalCopy() throws {
+        guard ConnectorUpdater.canRegisterPersonalLoginItem(from: Bundle.main.bundleURL),
+            UserDefaults.standard.bool(forKey: pendingKey)
+        else { return }
+        try SMAppService.mainApp.register()
+        setPending(false)
+    }
+
+    static func cancelPendingPersonalRegistration() {
+        if ConnectorUpdater.canRegisterPersonalLoginItem(from: Bundle.main.bundleURL) { setPending(false) }
+    }
+}
+
 private struct ConnectorDevice: Decodable, Identifiable {
     let deviceId: String
     let deviceName: String
@@ -131,6 +176,7 @@ private final class ConnectorModel: ObservableObject {
     @Published var mailboxNotice: String?
     @Published var showingUninstallConfirmation = false
     @Published var availableUpdate: ConnectorRelease?
+    @Published private(set) var updateLocation = ConnectorUpdater.InstallLocation.unavailable
     @Published var isCheckingUpdate = false
     @Published private(set) var updateRetryDate: Date?
     @Published var updateCheckMessage: String?
@@ -157,6 +203,16 @@ private final class ConnectorModel: ObservableObject {
         }
         runtime.onTermination = { [weak self] status in
             Task { @MainActor in self?.runtimeDidTerminate(status) }
+        }
+        let cleanedLocal = ConnectorUpdater.cleanInterruptedInstalls(in: Bundle.main.bundleURL.deletingLastPathComponent())
+        let cleanedPersonal = ConnectorUpdater.cleanInterruptedInstalls(in: ConnectorUpdater.personalDirectory)
+        if (cleanedLocal || cleanedPersonal), updateInstallFailure == nil {
+            updateInstallFailure = "A previous update was interrupted. Check for updates to try again."
+        }
+        do { try ConnectorLoginItemTransfer.finishInPersonalCopy() }
+        catch {
+            _ = ConnectorUpdateFailure(.loginItem, error)
+            updateInstallFailure = ConnectorUpdateStage.loginItem.failureMessage()
         }
         refreshLaunchAtLogin()
         start()
@@ -202,6 +258,7 @@ private final class ConnectorModel: ObservableObject {
             let newer = ConnectorUpdater.isNewer(releaseVersion, than: installedVersion)
             Task { @MainActor in
                 self?.isCheckingUpdate = false
+                self?.updateLocation = newer ? ConnectorUpdater.preflight() : .unavailable
                 self?.availableUpdate = newer ? release : nil
                 self?.updateCheckMessage = newer
                     ? "An update is available."
@@ -228,40 +285,61 @@ private final class ConnectorModel: ObservableObject {
         NSWorkspace.shared.open(url)
     }
 
-    func installUpdate() {
+    func installUpdate(at location: ConnectorUpdater.InstallLocation = .inPlace) {
         guard !isCheckingUpdate, !isInstallingUpdate, !uninstalling,
             let release = availableUpdate,
             let version = ConnectorUpdater.releaseVersion(release),
             ConnectorUpdater.isNewer(version, than: currentVersion)
         else { return }
+        updateLocation = ConnectorUpdater.preflight()
+        guard location == updateLocation, location != .unavailable else {
+            updateInstallFailure = "The install location changed. Review the available install option and try again."
+            return
+        }
         isInstallingUpdate = true
         updateInstallFailure = nil
-        updateInstallMessage = "Downloading update…"
+        updateInstallMessage = location == .personal ? "Checking your Applications folder…" : "Downloading update…"
         Task {
             do {
-                let assets = try ConnectorUpdater.stage(.release) { try ConnectorUpdater.assets(for: release) }
-                let workspace = try ConnectorUpdater.stage(.temporaryDirectory) {
-                    try ConnectorUpdater.privateDirectory(in: FileManager.default.temporaryDirectory)
+                let existing: ConnectorUpdater.PreparedInstall?
+                if location == .personal {
+                    existing = try await Task.detached { try ConnectorUpdater.prepareExistingPersonal(version: version) }.value
+                } else {
+                    existing = nil
                 }
-                defer { try? FileManager.default.removeItem(at: workspace) }
-                let checksum = try await ConnectorUpdater.download(assets.checksum, into: workspace, stage: .checksumDownload)
-                let dmg = try await ConnectorUpdater.download(assets.dmg, into: workspace, stage: .imageDownload)
-                updateInstallMessage = "Verifying and preparing update…"
-                let staging = try await Task.detached {
-                    try ConnectorUpdater.prepare(dmg: dmg, checksum: checksum, workspace: workspace, version: version)
-                }.value
-                try? FileManager.default.removeItem(at: workspace)
+                let staging: ConnectorUpdater.PreparedInstall
+                if let existing {
+                    staging = existing
+                } else {
+                    updateInstallMessage = "Downloading update…"
+                    let assets = try ConnectorUpdater.stage(.release) { try ConnectorUpdater.assets(for: release) }
+                    let workspace = try ConnectorUpdater.stage(.temporaryDirectory) {
+                        try ConnectorUpdater.privateDirectory(in: FileManager.default.temporaryDirectory)
+                    }
+                    defer { try? FileManager.default.removeItem(at: workspace) }
+                    let checksum = try await ConnectorUpdater.download(assets.checksum, into: workspace, stage: .checksumDownload)
+                    let dmg = try await ConnectorUpdater.download(assets.dmg, into: workspace, stage: .imageDownload)
+                    updateInstallMessage = "Verifying and preparing update…"
+                    staging = try await Task.detached {
+                        try ConnectorUpdater.prepare(
+                            dmg: dmg, checksum: checksum, workspace: workspace, version: version, location: location
+                        )
+                    }.value
+                }
                 do {
-                    try ConnectorUpdater.launchHelper(staging: staging, version: version)
+                    try ConnectorUpdater.launchHelper(staging: staging, version: version, location: location)
                 } catch {
-                    try? FileManager.default.removeItem(at: staging)
+                    try? FileManager.default.removeItem(at: staging.directory)
                     throw error
                 }
                 updateInstallMessage = "Restarting Otterin Connector…"
                 NSApplication.shared.terminate(nil)
             } catch {
                 isInstallingUpdate = false
-                updateInstallFailure = (error as? ConnectorUpdateFailure)?.stage.failureMessage()
+                updateLocation = ConnectorUpdater.preflight()
+                let folder = location == .personal
+                    ? ConnectorUpdater.personalDirectory : Bundle.main.bundleURL.deletingLastPathComponent()
+                updateInstallFailure = (error as? ConnectorUpdateFailure)?.stage.failureMessage(installDirectory: folder)
                     ?? "Could not finish installing the update."
                 updateInstallMessage = nil
             }
@@ -374,8 +452,9 @@ private final class ConnectorModel: ObservableObject {
             if enabled {
                 try SMAppService.mainApp.register()
             } else {
-                try SMAppService.mainApp.unregister()
+                if SMAppService.mainApp.status != .notRegistered { try SMAppService.mainApp.unregister() }
             }
+            ConnectorLoginItemTransfer.cancelPendingPersonalRegistration()
             refreshLaunchAtLogin()
         } catch {
             launchAtLogin = SMAppService.mainApp.status == .enabled
@@ -1263,16 +1342,37 @@ private struct ConnectorView: View {
                         .foregroundStyle(.blue)
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Update available").font(.system(size: 15, weight: .semibold))
-                        Text("\(update.tagName) will be verified and installed on this Mac. Connector will restart. Your pairing is kept.")
+                        Text(updateDescription(for: update))
                             .font(.system(size: 14))
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button("Install update") { model.installUpdate() }
-                        .disabled(model.isCheckingUpdate || model.isInstallingUpdate)
+                    switch model.updateLocation {
+                    case .inPlace:
+                        Button("Install update") { model.installUpdate() }
+                            .disabled(model.isCheckingUpdate || model.isInstallingUpdate)
+                    case .personal:
+                        Button("Install for my account") { model.installUpdate(at: .personal) }
+                            .disabled(model.isCheckingUpdate || model.isInstallingUpdate)
+                    case .unavailable:
+                        if model.updateInstallFailure == nil {
+                            Button("Open release page") { model.openAvailableUpdate() }
+                        }
+                    }
                 }
                 .padding(6)
             }
+        }
+    }
+
+    private func updateDescription(for update: ConnectorRelease) -> String {
+        switch model.updateLocation {
+        case .inPlace:
+            return "\(update.tagName) will be verified and installed on this Mac. Connector will restart. Your pairing is kept."
+        case .personal:
+            return "You can’t replace the shared copy. Install \(update.tagName) in ~/Applications and open it from there. The shared copy and your pairing stay unchanged."
+        case .unavailable:
+            return "Connector can’t install \(update.tagName) here. Open the release page for the signed disk image."
         }
     }
 
@@ -1423,7 +1523,12 @@ private enum DevinXConnectorApplication {
     @MainActor
     static func main() {
         if CommandLine.arguments.dropFirst().first == ConnectorUpdater.helperArgument {
-            ConnectorUpdater.apply(arguments: Array(CommandLine.arguments.dropFirst(2)))
+            var loginItem = ConnectorLoginItemTransfer()
+            ConnectorUpdater.apply(
+                arguments: Array(CommandLine.arguments.dropFirst(2)),
+                migrateLoginItem: { try loginItem.removeSharedRegistration() },
+                restoreLoginItem: { loginItem.restoreSharedRegistration() }
+            )
             return
         }
         let application = NSApplication.shared

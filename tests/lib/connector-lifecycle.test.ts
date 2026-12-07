@@ -34,6 +34,16 @@ describe('macOS Connector lifecycle', () => {
     expect(connectorSource).toContain('Your pairing is kept');
   });
 
+  it('preflights macOS install actions and routes the per-account flow to the personal app', () => {
+    expect(connectorSource).toMatch(/updateLocation = newer \? ConnectorUpdater\.preflight\(\) : \.unavailable[\s\S]*?availableUpdate = newer \? release : nil/);
+    expect(connectorSource).toMatch(/case \.personal:\s*Button\("Install for my account"\) \{ model\.installUpdate\(at: \.personal\) \}/);
+    expect(connectorSource).toContain('~/Applications');
+    expect(connectorSource).toMatch(/guard ConnectorUpdater\.canRegisterPersonalLoginItem\(from: Bundle\.main\.bundleURL\),[\s\S]*?try SMAppService\.mainApp\.register\(\)/);
+    expect(updaterSource).toContain('try stage(.loginItem, migrateLoginItem)');
+    expect(updaterSource).toContain('try reopen(target)');
+    expect(updaterSource).toContain('UInt32(RENAME_EXCL)');
+  });
+
   it('uses the current official feed and checks the app before swapping bundles', () => {
     expect(updaterSource).toContain('https://api.github.com/repos/fenner888/Otterin/releases/latest');
     expect(updaterSource).toContain('["attach", "-readonly", "-nobrowse", "-noautoopen"');
@@ -92,6 +102,7 @@ describe('macOS Connector lifecycle', () => {
       expect({ status: run.status, stderr: run.stderr }).toEqual({ status: 0, stderr: '' });
       expect(run.stdout).toContain('PASS release selection, redirect policy, version comparison and SHA-256');
       expect(run.stdout).toContain('PASS GitHub rate limits and delayed retry');
+      expect(run.stdout).toContain('PASS install preflight, personal copy policy, interruption cleanup and login-item target');
     } finally {
       rmSync(work, { recursive: true, force: true });
     }
