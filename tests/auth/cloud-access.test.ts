@@ -1,9 +1,11 @@
 import {
   cloudBotId,
+  cloudRepositoryIdentifier,
   cloudSessionStatus,
   cloudWebUrl,
   getCloudSession,
   listCloudMessages,
+  listCloudRepositories,
   listCloudSessions,
   sendCloudHandoff,
 } from '@api/cloudSessions';
@@ -55,6 +57,7 @@ describe('Cloud access', () => {
     expect(getSecret).toHaveBeenCalledWith('otterin.cloud.pat.v1');
     expect(useCloudAccess.getState().enabled).toBe(false);
     await expect(listCloudSessions()).rejects.toThrow('Cloud access is off.');
+    await expect(listCloudRepositories()).rejects.toThrow('Cloud access is off.');
     await expect(getCloudSession('abcdef')).rejects.toThrow('Cloud access is off.');
     await expect(listCloudMessages('abcdef')).rejects.toThrow('Cloud access is off.');
     await expect(connectCloud('not a token', org)).rejects.toThrow('Enter a Devin');
@@ -224,6 +227,47 @@ describe('Cloud access', () => {
         'POST',
         JSON.stringify({ message: preview }),
       ],
+    ]);
+  });
+
+  it('lists paginated v3 repositories without indexing status and prefers repo_full_name', async () => {
+    await connectCloud(credential, org);
+    const repoWithFullName = {
+      provider_repository_id: 'repo-1',
+      git_connection_id: 'conn-1',
+      git_connection_host: 'github.com',
+      repo_name: 'Otterin',
+      repo_path: 'fenner888/Otterin',
+      repo_full_name: 'fenner888/Otterin',
+    };
+    const repoFallback = {
+      provider_repository_id: 'repo-2',
+      git_connection_id: 'conn-1',
+      repo_name: 'Push',
+      repo_path: 'fenner888/Push',
+      repo_full_name: null,
+    };
+    fetchMock
+      .mockResolvedValueOnce(
+        json({ items: [repoWithFullName], has_next_page: true, end_cursor: 'next/1' }),
+      )
+      .mockResolvedValueOnce(json({ items: [repoFallback], has_next_page: false }))
+      .mockResolvedValueOnce({ ok: false, status: 500 } as Response);
+
+    const first = await listCloudRepositories();
+    expect(first.items).toHaveLength(1);
+    expect(cloudRepositoryIdentifier(first.items[0]!)).toBe('fenner888/Otterin');
+
+    const second = await listCloudRepositories(first.end_cursor ?? undefined);
+    expect(cloudRepositoryIdentifier(second.items[0]!)).toBe('fenner888/Push');
+
+    await expect(listCloudRepositories()).rejects.toThrow('Could not load repositories from Devin.');
+
+    const base = 'https://api.devin.ai/v3/organizations/org-cloud-test/repositories';
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      `${base}?first=100&load_indexing_status=false`,
+      `${base}?first=100&load_indexing_status=false&after=next%2F1`,
+      `${base}?first=100&load_indexing_status=false`,
     ]);
   });
 });

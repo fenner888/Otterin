@@ -2,9 +2,12 @@
 
 With Cloud access enabled, a loaded Local session offers **Hand off**. The
 phone takes only the workspace label from the Local response. The Connector
-does not expose the Git remote or branch, so the user enters the repository,
-branch, and a short summary. The app does not inspect files, change checkouts,
-push commits, or collect any conversation context automatically.
+does not expose the Git remote or branch, so the app loads connected
+repositories from Devin's v3 repositories endpoint (`GET /v3/organizations/{org_id}/repositories`),
+pre-selects a unique workspace-name match when available, and lets the user
+search and pick a repository (with a manual fallback if needed) alongside the
+pushed branch and a short summary. The app does not inspect files, change
+checkouts, push commits, or collect any conversation context automatically.
 
 The preview displays the exact text to be sent, before **Confirm handoff**.
 That button sends one authenticated request using the
