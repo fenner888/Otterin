@@ -159,7 +159,7 @@ export async function disconnectCloud(): Promise<void> {
 
 export async function requestCloud(
   path: `/sessions${string}`,
-  { signal }: { signal?: AbortSignal } = {},
+  { signal, body }: { signal?: AbortSignal; body?: { prompt: string } | { message: string } } = {},
 ): Promise<unknown> {
   if (!credentials || !useCloudAccess.getState().enabled || signal?.aborted) {
     throw new Error('Cloud access is off.');
@@ -175,7 +175,12 @@ export async function requestCloud(
     let response: Response;
     try {
       response = await fetch(`https://api.devin.ai/v3/organizations/${orgId}${path}`, {
-        headers: { Authorization: `Bearer ${pat}`, Accept: 'application/json' },
+        ...(body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }),
+        headers: {
+          Authorization: `Bearer ${pat}`,
+          Accept: 'application/json',
+          ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+        },
         redirect: 'error',
         signal: controller.signal,
       });
@@ -187,7 +192,12 @@ export async function requestCloud(
     }
     if (response.status === 429)
       throw new Error('Devin is rate limiting requests. Try again later.');
-    if (!response.ok) throw new Error('Could not load the Cloud session data.');
+    if (!response.ok)
+      throw new Error(
+        body === undefined
+          ? 'Could not load the Cloud session data.'
+          : 'Devin did not accept the handoff.',
+      );
     try {
       const data: unknown = await response.json();
       if (controller.signal.aborted) throw new Error();

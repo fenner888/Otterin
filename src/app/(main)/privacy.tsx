@@ -38,7 +38,7 @@ const rows = [
   {
     title: 'Optional Cloud access',
     detail:
-      'Cloud access is off by default. If you enable it, your personal access token stays in the device Keychain and is sent only to Devin to load Cloud sessions. No Local session content is sent. Turning Cloud access off removes the saved credentials and clears the Cloud results.',
+      'Cloud access is off by default. Your personal access token is stored in the device Keychain and sent only to Devin. A handoff sends only the preview you confirm; no transcript, diff, or files are uploaded. Turning Cloud access off removes the saved credentials and clears the Cloud results.',
   },
   {
     title: 'App delivery',
