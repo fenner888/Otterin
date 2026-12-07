@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { access } from 'node:fs/promises';
+import { access, lstat } from 'node:fs/promises';
 import { delimiter, isAbsolute, join, win32 } from 'node:path';
 
 import { z } from 'zod';
@@ -145,6 +145,21 @@ export async function discoverWindowsDevinCli(
   return firstExecutable(windowsDevinCliCandidates(environment));
 }
 
+export async function discoverWindowsDevinSessionDb(
+  environment: NodeJS.ProcessEnv,
+  inspect: (path: string) => Promise<Pick<Awaited<ReturnType<typeof lstat>>, 'isFile' | 'isSymbolicLink'>> = lstat,
+): Promise<string | null> {
+  const appData = environment.APPDATA;
+  if (!appData || !/^[a-z]:[\\/]/i.test(appData)) return null;
+  const candidate = win32.join(appData, 'devin', 'cli', 'sessions.db');
+  try {
+    const entry = await inspect(candidate);
+    return entry.isFile() && !entry.isSymbolicLink() ? candidate : null;
+  } catch {
+    return null;
+  }
+}
+
 export class MacOSConnectorPlatformAdapter implements ConnectorPlatformAdapter {
   readonly id = 'macos' as const;
 
@@ -180,9 +195,8 @@ export class WindowsConnectorPlatformAdapter implements ConnectorPlatformAdapter
     return discoverWindowsDevinCli(environment);
   }
 
-  async discoverDevinSessionDb(): Promise<string | null> {
-    // No public Windows location has been verified. ACP remains the only supported source.
-    return null;
+  discoverDevinSessionDb(environment: NodeJS.ProcessEnv): Promise<string | null> {
+    return discoverWindowsDevinSessionDb(environment);
   }
 }
 

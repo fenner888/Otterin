@@ -58,9 +58,13 @@ The Windows adapter owns only:
 
 The Windows shell launches the bundled, checksum-verified Node runtime as a child with redirected standard input/output. The existing bounded newline-delimited IPC protocol is the only native-to-runtime channel. QR payloads stay in memory and are rendered only in the native window.
 
-Windows does not rely on an undocumented local Devin session database. Existing-session discovery
-and creation options use the live ACP session list when no reviewed history-store contract is
-available. Connector bounds pagination and result counts, deduplicates absolute working
+Existing-session discovery and creation options use the live ACP session list. For history,
+Connector can read the listed session's main chain from a reviewed
+`%APPDATA%\devin\cli\sessions.db`, the default database location observed with the official
+native Windows CLI. This does not take ownership from Devin Desktop. The Connector rejects
+reparse points and checks Windows ownership and access controls before opening SQLite read-only.
+If the store or session is unavailable or schema checks fail, history falls back to negotiated
+ACP loading. Connector bounds pagination and result counts, deduplicates absolute working
 directories, converts them into process-local opaque handles before any phone response, and
 revalidates both the resolved workspace and exact selected model against fresh authenticated
 creation options before starting a session. Live model discovery is optional capability metadata:

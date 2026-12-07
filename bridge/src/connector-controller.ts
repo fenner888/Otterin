@@ -85,7 +85,8 @@ export class ConnectorController {
     const addresses = this.platform.discoverPrivateAddresses(this.interfaces);
     const host = selectPreferredConnectorAddress(addresses);
     const devinCliPath = await this.platform.discoverDevinCli(this.environment);
-    const devinSessionDbPath = await this.platform.discoverDevinSessionDb(this.environment);
+    const discoverSessionDb = () => this.platform.discoverDevinSessionDb(this.environment);
+    const devinSessionDbPath = this.platform.id === 'windows' ? null : await discoverSessionDb();
     const qrRenderer = {
       render: (payload: string) => {
         const offer = pairingOfferSchema.parse(JSON.parse(payload));
@@ -100,6 +101,7 @@ export class ConnectorController {
     };
     const dependencies = createProductionRunnerDependencies(qrRenderer, this.platform.id);
     dependencies.secretStore = this.platform.createSecretStore();
+    if (this.platform.id === 'windows') dependencies.discoverSessionDb = discoverSessionDb;
     dependencies.onMailboxAudit = (action) => this.write({
       version: CONNECTOR_IPC_VERSION, type: 'mailbox_audit', action, at: Date.now(),
     });
