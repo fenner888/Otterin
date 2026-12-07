@@ -15,9 +15,7 @@ struct PublishedUpdateDiagnostic {
             print("CHECKSUM PASSED")
             let staging = try ConnectorUpdater.prepare(dmg: dmg, checksum: checksum, workspace: workspace, version: "0.1.20")
             print("PREPARED", staging.path)
-            ConnectorUpdater.apply(arguments: [String(Int32.max), staging.lastPathComponent, "0.1.20"])
-            let installed = Bundle(url: root.appendingPathComponent("Otterin Connector.app"))
-            print("FINAL VERSION", installed?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as Any)
+            try staging.lastPathComponent.write(to: root.appendingPathComponent("staging.txt"), atomically: true, encoding: .utf8)
         } catch {
             print("FAIL", String(reflecting: error))
             exit(1)

@@ -1,6 +1,8 @@
 name: Connector updater release reproduction
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [main]
 permissions:
   contents: read
 jobs:
@@ -38,3 +40,8 @@ jobs:
           PY
           xcrun swiftc -parse-as-library "$work/Updater.swift" scripts/connector/PublishedUpdateDiagnostic.swift -o "$work/probe"
           "$work/probe"
+          staging="$(<"$work/staging.txt")"
+          "$work/Otterin Connector.app/Contents/MacOS/DevinXConnector" --apply-connector-update 2147483647 "$staging" 0.1.20
+          version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$work/Otterin Connector.app/Contents/Info.plist")"
+          echo "Version after real 0.1.19 helper: $version"
+          test "$version" = "0.1.20"
