@@ -354,7 +354,16 @@ describe('shared Bot mailbox', () => {
     ).rejects.toThrow();
     await f.mailbox.configure({ ...f.credentials, phoneManagement: true });
     await f.mailbox.phoneCommand({ action: 'revoke', userId: USER }, 'phone');
-    await f.mailbox.phoneCommand({ action: 'grant', grant: f.grant }, 'phone');
+    const { botId, userId, cloudSessionId, workspaceId, status, start } = f.grant;
+    f.setTime(NOW + 12 * 60 * 60_000);
+    const view = await f.mailbox.phoneCommand(
+      {
+        action: 'grant',
+        grant: { botId, userId, cloudSessionId, workspaceId, status, start, durationDays: 2 },
+      },
+      'phone',
+    );
+    expect(view.grants[0]?.expiresAt).toBe(NOW + 60 * 60 * 60_000);
     await f.mailbox.disconnect();
     expect(f.registry.mailboxState()).toEqual({ grants: [], processed: [] });
     expect((await f.mailbox.view()).configured).toBe(false);

@@ -21,7 +21,7 @@ export const mailboxCredentialsSchema = z
   })
   .strict();
 
-export const botGrantInputSchema = z
+const botGrantScopeSchema = z
   .object({
     botId: z
       .string()
@@ -32,10 +32,14 @@ export const botGrantInputSchema = z
     workspaceId: mailboxWorkspaceSchema,
     status: z.boolean(),
     start: z.boolean(),
-    expiresAt: time,
   })
   .strict()
   .refine((grant) => grant.status || grant.start);
+
+export const botGrantInputSchema = botGrantScopeSchema.safeExtend({ expiresAt: time });
+export const phoneBotGrantInputSchema = botGrantScopeSchema.safeExtend({
+  durationDays: z.number().int().min(1).max(30),
+});
 
 export const botGrantSchema = botGrantInputSchema.safeExtend({
   revision: z.uuid(),
@@ -51,7 +55,7 @@ export const mailboxStateSchema = z
 
 export const mailboxPhoneCommandSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('list') }).strict(),
-  z.object({ action: z.literal('grant'), grant: botGrantInputSchema }).strict(),
+  z.object({ action: z.literal('grant'), grant: phoneBotGrantInputSchema }).strict(),
   z.object({ action: z.literal('revoke'), userId: id }).strict(),
   z.object({ action: z.literal('decide'), requestId, approve: z.boolean() }).strict(),
 ]);

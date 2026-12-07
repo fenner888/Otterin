@@ -7,7 +7,7 @@ import type { PairedComputerSummary } from '@auth/pairedComputers';
 import { confirmAction } from '@lib/confirm';
 import { useTheme } from '@theme/index';
 import {
-  botGrantInputSchema,
+  phoneBotGrantInputSchema,
   type MailboxPhoneCommand,
   type MailboxPhoneState,
 } from '../../bridge/src/bot-mailbox-schema';
@@ -95,14 +95,14 @@ function MailboxSheet({ computer, close }: { computer: PairedComputerSummary; cl
       setError('Enter an expiry from 1 to 30 days.');
       return;
     }
-    const grant = botGrantInputSchema.safeParse({
+    const grant = phoneBotGrantInputSchema.safeParse({
       botId: botId.trim(),
       userId: userId.trim(),
       cloudSessionId: cloudSessionId.trim(),
       workspaceId,
       status,
       start,
-      expiresAt: Date.now() + Number(days) * 86_400_000,
+      durationDays: Number(days),
     });
     if (!grant.success) {
       setError('Enter both IDs, the Cloud session ID, a workspace, and at least one action.');

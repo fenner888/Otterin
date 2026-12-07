@@ -19,7 +19,8 @@ import type { WorkspaceHandleRegistry } from './workspace-handles';
 
 const freshnessMs = 5 * 60_000;
 const pollIntervalMs = 20_000;
-const maximumGrantMs = 30 * 24 * 60 * 60_000;
+const dayMs = 24 * 60 * 60_000;
+const maximumGrantMs = 30 * dayMs;
 const maximumReplyBytes = 4 * 1024 * 1024;
 const marker = 'OTTERIN_MAILBOX_V1 ';
 const cloudId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
@@ -306,7 +307,10 @@ export class BotMailbox {
 
   async phoneCommand(command: MailboxPhoneCommand, deviceId: string): Promise<MailboxPhoneState> {
     if (!this.canApprove(deviceId)) throw new Error('Phone not authorized');
-    if (command.action === 'grant') await this.grant(command.grant, deviceId);
+    if (command.action === 'grant') {
+      const { durationDays, ...scope } = command.grant;
+      await this.grant({ ...scope, expiresAt: this.now() + durationDays * dayMs }, deviceId);
+    }
     if (command.action === 'revoke') await this.revoke(command.userId, deviceId);
     if (command.action === 'decide')
       await this.decide(command.requestId, command.approve, deviceId);
