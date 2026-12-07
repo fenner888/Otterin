@@ -966,7 +966,7 @@ private struct ConnectorView: View {
     @State private var selectedPage = Page.thisMac
     @Environment(\.colorScheme) private var colorScheme
 
-    private enum Page { case thisMac, botAccess, settings }
+    private enum Page: CaseIterable { case thisMac, botAccess, settings }
 
     private var header: some View {
         HStack(spacing: 18) {
@@ -1008,6 +1008,14 @@ private struct ConnectorView: View {
                     Text(model.availableUpdate == nil ? "Settings" : "Settings · Update").tag(Page.settings)
                 }
                 .pickerStyle(.segmented)
+                .labelsHidden()
+                .accessibilityLabel("Connector page")
+                .onMoveCommand { direction in
+                    guard direction == .left || direction == .right,
+                          let index = Page.allCases.firstIndex(of: selectedPage) else { return }
+                    let next = max(0, min(Page.allCases.count - 1, index + (direction == .right ? 1 : -1)))
+                    selectedPage = Page.allCases[next]
+                }
                 .padding(.horizontal, 28)
             }
             ScrollView {
@@ -1032,7 +1040,7 @@ private struct ConnectorView: View {
             }
             .id(selectedPage)
         }
-        .frame(minWidth: 520, minHeight: 700)
+        .frame(minWidth: 520)
         .font(.system(size: 14))
         .buttonStyle(.bordered)
         .controlSize(.large)
@@ -1280,7 +1288,7 @@ private struct ConnectorView: View {
 
         Text("Version \(model.currentVersion)")
             .font(.system(size: 14, design: .monospaced))
-            .foregroundStyle(.tertiary)
+            .foregroundStyle(.primary)
 
         Button("Uninstall Otterin Connector", role: .destructive) {
             model.showingUninstallConfirmation = true
@@ -1301,7 +1309,7 @@ private struct ConnectorView: View {
 
         Text("Otterin is an independent, unofficial client and is not affiliated with Cognition AI.")
             .font(.system(size: 14))
-            .foregroundStyle(.tertiary)
+            .foregroundStyle(.primary)
     }
 
     private var statusColor: Color {
