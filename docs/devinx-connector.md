@@ -49,12 +49,15 @@ The local development build is ad-hoc signed. It is suitable for development and
 
 ## Update and uninstall
 
-The macOS v1 update path is an explicit signed-DMG replacement. Connector checks the public
-official GitHub release feed and shows **Update available** when it validates a newer release tag
-and official release URL. The user still chooses when to open the release page, quit Connector,
-open the newer signed DMG, and replace the existing app in Applications. The stable Developer ID
-identity preserves Connector's Keychain access across legitimate replacements. Otterin never
-silently downloads or executes Connector updates.
+On an updater-capable Mac installation, open Otterin Connector and click **Check for updates**.
+When **Update available** appears, click **Install update**. Connector verifies the official
+signed DMG, replaces the app, and reopens it without changing pairing. If installation fails,
+**Open release page** lets you install the notarized DMG manually. Older Connector versions
+without **Install update** need that manual replacement once.
+
+On a Store-packaged Windows installation, use **Check for updates** and **Install update** inside
+Connector. Microsoft Store manages the installation; reopen Connector if the Store closes it.
+**Open Microsoft Store** remains available on unpackaged copies and if an in-app update fails.
 
 The iPhone app also performs an authenticated version handshake with each paired Connector. An old
 Connector produces a visible **Connector update required** action that opens only the official

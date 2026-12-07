@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Win32;
 using QRCoder;
+using Windows.Services.Store;
 
 namespace DevinX.Connector.Windows;
 
@@ -291,6 +292,7 @@ internal sealed class ConnectorForm : Form
     private const string StartupTaskId = "DevinXConnectorStartup";
     private const string StartupValueName = "DevinX Connector";
     private const string ReleasePage = "https://apps.microsoft.com/detail/9N52Z3FVMFH8";
+    private const string StorePackageFamily = "DevinXTools.DevinXConnector_vdtqrt4vd5wrc";
     private const string SetupGuide =
         "https://github.com/fenner888/Otterin/blob/main/docs/devinx-connector.md";
     private readonly Label statusLabel = new() { AutoSize = true, Font = new Font("Segoe UI", 18, FontStyle.Bold) };
@@ -320,6 +322,14 @@ internal sealed class ConnectorForm : Form
         Visible = false,
     };
     private readonly Button releasesButton = new() { Text = "Open Microsoft Store", AutoSize = true };
+    private readonly Button checkUpdatesButton = new() { Text = "Check for updates", AutoSize = true };
+    private readonly Button installUpdateButton = new() { Text = "Install update", AutoSize = true, Visible = false };
+    private readonly Label updateStatusLabel = new()
+    {
+        AutoSize = true,
+        MaximumSize = new Size(520, 0),
+        ForeColor = Color.DimGray,
+    };
     private readonly Button helpButton = new() { Text = "Setup and uninstall help", AutoSize = true };
     private readonly NotifyIcon trayIcon = new() { Text = "Otterin Connector", Visible = true };
     private readonly SemaphoreSlim writeLock = new(1, 1);
@@ -328,6 +338,8 @@ internal sealed class ConnectorForm : Form
     private bool launchAtLoginInitializing = true;
     private bool buildingDeviceCards;
     private bool showingPairedNotice;
+    private StoreContext? storeContext;
+    private IReadOnlyList<StorePackageUpdate> availableUpdates = [];
 
     public ConnectorForm()
     {
@@ -360,7 +372,12 @@ internal sealed class ConnectorForm : Form
             Margin = new Padding(0, 14, 0, 0),
         };
         supportActions.Controls.Add(releasesButton);
+        supportActions.Controls.Add(checkUpdatesButton);
+        supportActions.Controls.Add(installUpdateButton);
         supportActions.Controls.Add(helpButton);
+        var usesStoreUpdates = IsStorePackage();
+        checkUpdatesButton.Visible = usesStoreUpdates;
+        releasesButton.Visible = !usesStoreUpdates;
 
         var content = new FlowLayoutPanel
         {
@@ -380,6 +397,7 @@ internal sealed class ConnectorForm : Form
         content.Controls.Add(devicesList);
         content.Controls.Add(launchAtLogin);
         content.Controls.Add(supportActions);
+        content.Controls.Add(updateStatusLabel);
         Controls.Add(content);
 
         regenerateButton.Click += async (_, _) =>
@@ -390,6 +408,8 @@ internal sealed class ConnectorForm : Form
             await SendCommandAsync(new { version = 1, type = "regenerate" });
         };
         releasesButton.Click += (_, _) => OpenOfficialPage(ReleasePage);
+        checkUpdatesButton.Click += async (_, _) => await CheckForUpdatesAsync();
+        installUpdateButton.Click += async (_, _) => await InstallUpdateAsync();
         helpButton.Click += (_, _) => OpenOfficialPage(SetupGuide);
         launchAtLogin.CheckedChanged += async (_, _) => await HandleLaunchAtLoginChangedAsync();
         FormClosing += HandleFormClosing;
@@ -813,6 +833,84 @@ internal sealed class ConnectorForm : Form
         {
             launchAtLoginInitializing = false;
         }
+    }
+
+    private StoreContext GetStoreContext()
+    {
+        if (!IsStorePackage()) throw new InvalidOperationException();
+        if (storeContext is not null) return storeContext;
+        var context = StoreContext.GetDefault();
+        global::WinRT.Interop.InitializeWithWindow.Initialize(context, Handle);
+        storeContext = context;
+        return context;
+    }
+
+    private async Task CheckForUpdatesAsync()
+    {
+        checkUpdatesButton.Enabled = false;
+        installUpdateButton.Visible = false;
+        releasesButton.Visible = false;
+        availableUpdates = [];
+        updateStatusLabel.Text = "Checking for updates…";
+        try
+        {
+            availableUpdates = await GetStoreContext().GetAppAndOptionalStorePackageUpdatesAsync();
+            installUpdateButton.Visible = availableUpdates.Count > 0;
+            updateStatusLabel.Text = installUpdateButton.Visible
+                ? "An update is available from Microsoft Store."
+                : "You are up to date.";
+        }
+        catch
+        {
+            updateStatusLabel.Text = "Could not check for updates. Try again or open Microsoft Store.";
+            releasesButton.Visible = true;
+        }
+        finally
+        {
+            checkUpdatesButton.Enabled = true;
+        }
+    }
+
+    private async Task InstallUpdateAsync()
+    {
+        if (availableUpdates.Count == 0) return;
+        checkUpdatesButton.Enabled = false;
+        installUpdateButton.Enabled = false;
+        releasesButton.Visible = false;
+        updateStatusLabel.Text = "Installing update through Microsoft Store…";
+        try
+        {
+            var result = await GetStoreContext().RequestDownloadAndInstallStorePackageUpdatesAsync(availableUpdates);
+            if (result.OverallState == StorePackageUpdateState.Completed)
+            {
+                availableUpdates = [];
+                installUpdateButton.Visible = false;
+                updateStatusLabel.Text = "Update installed. Reopen Otterin Connector if Microsoft Store closes it.";
+                return;
+            }
+            ShowStoreInstallFallback();
+        }
+        catch
+        {
+            ShowStoreInstallFallback();
+        }
+        finally
+        {
+            checkUpdatesButton.Enabled = true;
+            installUpdateButton.Enabled = true;
+        }
+    }
+
+    private void ShowStoreInstallFallback()
+    {
+        updateStatusLabel.Text = "The update did not complete. Try again or open Microsoft Store.";
+        releasesButton.Visible = true;
+    }
+
+    private static bool IsStorePackage()
+    {
+        return IsPackaged() &&
+            global::Windows.ApplicationModel.Package.Current.Id.FamilyName == StorePackageFamily;
     }
 
     private async Task HandleLaunchAtLoginChangedAsync()

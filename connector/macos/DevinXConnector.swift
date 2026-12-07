@@ -8,17 +8,6 @@ import SwiftUI
 private let ipcVersion = 1
 private let keychainService = "com.devinx.desktop-bridge"
 private let keychainAccount = "bridge-state-v1"
-private let connectorReleaseApi = URL(string: "https://api.github.com/repos/fenner888/Devinx/releases/latest")!
-
-private struct ConnectorRelease: Decodable, Equatable, Sendable {
-    let tagName: String
-    let htmlUrl: String
-
-    enum CodingKeys: String, CodingKey {
-        case tagName = "tag_name"
-        case htmlUrl = "html_url"
-    }
-}
 
 private struct ConnectorDevice: Decodable, Identifiable {
     let deviceId: String
@@ -99,6 +88,9 @@ private final class ConnectorModel: ObservableObject {
     @Published var availableUpdate: ConnectorRelease?
     @Published var isCheckingUpdate = false
     @Published var updateCheckMessage: String?
+    @Published var isInstallingUpdate = false
+    @Published var updateInstallFailed = CommandLine.arguments.contains(ConnectorUpdater.failureArgument)
+    @Published var updateInstallMessage: String?
 
     private let runtime = ConnectorProcessSupervisor()
     private var outputBuffer = Data()
@@ -130,11 +122,11 @@ private final class ConnectorModel: ObservableObject {
     }
 
     func checkForUpdate() {
-        guard !isCheckingUpdate else { return }
+        guard !isCheckingUpdate, !isInstallingUpdate else { return }
         isCheckingUpdate = true
         updateCheckMessage = nil
         let installedVersion = currentVersion
-        var request = URLRequest(url: connectorReleaseApi)
+        var request = URLRequest(url: ConnectorUpdater.releaseAPI)
         request.timeoutInterval = 10
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
@@ -146,69 +138,67 @@ private final class ConnectorModel: ObservableObject {
                 http.statusCode == 200,
                 data.count <= 64_000,
                 let release = try? JSONDecoder().decode(ConnectorRelease.self, from: data),
-                let releaseVersion = Self.version(from: release.tagName),
-                let currentParts = Self.versionParts(installedVersion),
-                Self.isOfficialReleaseUrl(release.htmlUrl)
+                let releaseVersion = ConnectorUpdater.releaseVersion(release),
+                ConnectorUpdater.versionParts(installedVersion) != nil
             else {
                 Task { @MainActor in
                     self?.isCheckingUpdate = false
+                    self?.availableUpdate = nil
                     self?.updateCheckMessage = "Could not check for updates. Check your connection and try again."
                 }
                 return
             }
-            let newer = Self.isNewer(releaseVersion, than: currentParts)
+            let newer = ConnectorUpdater.isNewer(releaseVersion, than: installedVersion)
             Task { @MainActor in
                 self?.isCheckingUpdate = false
                 self?.availableUpdate = newer ? release : nil
                 self?.updateCheckMessage = newer
-                    ? "An update is available. Download and install it on this Mac."
+                    ? "An update is available."
                     : "You are up to date."
             }
         }.resume()
     }
 
     func openAvailableUpdate() {
-        guard
-            let value = availableUpdate?.htmlUrl,
-            Self.isOfficialReleaseUrl(value),
-            let url = URL(string: value)
-        else { return }
+        let url = availableUpdate?.htmlUrl ?? URL(string: "https://github.com/fenner888/Otterin/releases/latest")!
         NSWorkspace.shared.open(url)
     }
 
-    nonisolated private static func version(from tag: String) -> [Int]? {
-        guard tag.hasPrefix("connector-v") else { return nil }
-        return versionParts(String(tag.dropFirst("connector-v".count)))
-    }
-
-    nonisolated private static func versionParts(_ value: String) -> [Int]? {
-        let parts = value.split(separator: ".", omittingEmptySubsequences: false)
-        guard parts.count == 3 else { return nil }
-        let numbers = parts.compactMap { Int($0) }
-        guard numbers.count == 3, numbers.allSatisfy({ $0 >= 0 }) else { return nil }
-        return numbers
-    }
-
-    nonisolated private static func isNewer(_ candidate: [Int], than current: [Int]) -> Bool {
-        for index in 0..<3 where candidate[index] != current[index] {
-            return candidate[index] > current[index]
+    func installUpdate() {
+        guard !isCheckingUpdate, !isInstallingUpdate, !uninstalling,
+            let release = availableUpdate,
+            let version = ConnectorUpdater.releaseVersion(release),
+            ConnectorUpdater.isNewer(version, than: currentVersion)
+        else { return }
+        isInstallingUpdate = true
+        updateInstallFailed = false
+        updateInstallMessage = "Downloading update…"
+        Task {
+            do {
+                let assets = try ConnectorUpdater.assets(for: release)
+                let workspace = try ConnectorUpdater.privateDirectory(in: FileManager.default.temporaryDirectory)
+                defer { try? FileManager.default.removeItem(at: workspace) }
+                let checksum = try await ConnectorUpdater.download(assets.checksum, into: workspace)
+                let dmg = try await ConnectorUpdater.download(assets.dmg, into: workspace)
+                updateInstallMessage = "Verifying and preparing update…"
+                let staging = try await Task.detached {
+                    try ConnectorUpdater.prepare(dmg: dmg, checksum: checksum, workspace: workspace, version: version)
+                }.value
+                try? FileManager.default.removeItem(at: workspace)
+                do {
+                    try ConnectorUpdater.launchHelper(staging: staging, version: version)
+                } catch {
+                    try? FileManager.default.removeItem(at: staging)
+                    throw error
+                }
+                updateInstallMessage = "Restarting Otterin Connector…"
+                NSApplication.shared.terminate(nil)
+            } catch {
+                isInstallingUpdate = false
+                updateInstallFailed = true
+                updateInstallMessage = nil
+            }
         }
-        return false
-    }
-
-    nonisolated private static func isOfficialReleaseUrl(_ value: String) -> Bool {
-        guard let components = URLComponents(string: value) else { return false }
-        let officialReleasePathPrefixes = [
-            "/fenner888/Devinx/releases/",
-            "/fenner888/Otterin/releases/",
-        ]
-        return components.scheme == "https" &&
-            components.host == "github.com" &&
-            officialReleasePathPrefixes.contains { components.path.hasPrefix($0) } &&
-            components.user == nil &&
-            components.password == nil &&
-            components.query == nil &&
-            components.fragment == nil
     }
 
     func start() {
@@ -319,7 +309,7 @@ private final class ConnectorModel: ObservableObject {
     }
 
     func uninstall() {
-        guard !uninstalling else { return }
+        guard !uninstalling, !isInstallingUpdate else { return }
         uninstalling = true
         protectedStateRemovalConfirmed = false
         status = .uninstalling
@@ -636,11 +626,20 @@ private struct ConnectorView: View {
                             Button(model.isCheckingUpdate ? "Checking…" : "Check for updates") {
                                 model.checkForUpdate()
                             }
-                            .disabled(model.isCheckingUpdate)
+                            .disabled(model.isCheckingUpdate || model.isInstallingUpdate)
                             .accessibilityLabel("Check for Otterin Connector updates")
                         }
                         if let message = model.updateCheckMessage {
                             Text(message).font(.caption).foregroundStyle(.secondary)
+                        }
+                        if let message = model.updateInstallMessage {
+                            Text(message).font(.caption).foregroundStyle(.secondary)
+                        }
+                        if model.updateInstallFailed {
+                            Text("Could not install the update. Try again or install it from the official release page.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Button("Open release page") { model.openAvailableUpdate() }
                         }
                     }
                     .padding(6)
@@ -653,18 +652,13 @@ private struct ConnectorView: View {
                                 .foregroundStyle(.blue)
                             VStack(alignment: .leading, spacing: 3) {
                                 Text("Update available").font(.headline)
-                                Text("This update does not install automatically. Download the DMG, choose Quit Otterin Connector from the menu-bar menu, then drag Otterin Connector into Applications and choose Replace. Reopen Otterin Connector. Your pairing is kept.")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Text("Closing this window does not quit Connector. Updating the iPhone app does not update Connector.")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Text("\(update.tagName) is available from the official Otterin release page.")
+                                Text("\(update.tagName) will be verified and installed on this Mac. Connector will restart. Your pairing is kept.")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Button("Download update") { model.openAvailableUpdate() }
+                            Button("Install update") { model.installUpdate() }
+                                .disabled(model.isCheckingUpdate || model.isInstallingUpdate)
                         }
                         .padding(6)
                     }
@@ -832,6 +826,7 @@ private struct ConnectorView: View {
                 Button("Uninstall Otterin Connector", role: .destructive) {
                     model.showingUninstallConfirmation = true
                 }
+                .disabled(model.isInstallingUpdate)
                 .disabled(model.status == .uninstalling)
                 .alert(
                     "Uninstall Otterin Connector?",
@@ -964,6 +959,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 private enum DevinXConnectorApplication {
     @MainActor
     static func main() {
+        if CommandLine.arguments.dropFirst().first == ConnectorUpdater.helperArgument {
+            ConnectorUpdater.apply(arguments: Array(CommandLine.arguments.dropFirst(2)))
+            return
+        }
         let application = NSApplication.shared
         application.setActivationPolicy(.regular)
         let delegate = AppDelegate()
