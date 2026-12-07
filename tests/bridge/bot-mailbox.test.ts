@@ -1,7 +1,8 @@
 import { randomBytes } from 'node:crypto';
+import { z } from 'zod';
 
 import { BotMailbox, MailboxAccessSameCreatorError, MailboxAccessUnavailableError } from '../../bridge/src/bot-mailbox';
-import { maximumBotGrants } from '../../bridge/src/bot-mailbox-schema';
+import { mailboxPhoneStateSchema, maximumBotGrants } from '../../bridge/src/bot-mailbox-schema';
 import { encodeConnectorEvent, parseConnectorCommand } from '../../bridge/src/connector-ipc';
 import type { SessionDiscoveryAdapter } from '../../bridge/src/service';
 import { DesktopBridgeStateRepository, PersistentDeviceRegistry } from '../../bridge/src/state';
@@ -15,6 +16,14 @@ const PAT = ['cog', 'fake_mailbox'].join('_');
 const NOW = 1_800_000_000_000;
 const MARKER = 'OTTERIN_MAILBOX_V1 ';
 const refusal = (reason: string) => MARKER + JSON.stringify({ result: 'refused', reason });
+const legacyPhoneStateSchema = mailboxPhoneStateSchema.extend({
+  accessRequests: z.array(z.object({
+    id: z.string().regex(/^[a-f0-9]{64}$/),
+    name: z.string().min(1).max(160),
+    nameFromBot: z.boolean(),
+    expiresAt: z.number().int().nonnegative(),
+  }).strict()).max(10).optional(),
+});
 
 async function fixture(path = '/Users/tester/workspace') {
   let stored: string | null = null;
@@ -339,7 +348,10 @@ describe('shared Bot mailbox', () => {
         }],
       });
     });
-    const initial = await f.mailbox.phoneCommand({ action: 'list' }, 'phone');
+    const legacy = await f.mailbox.phoneCommand({ action: 'list' }, 'phone');
+    expect(legacyPhoneStateSchema.parse(legacy).accessRequests).toHaveLength(2);
+    const initial = await f.mailbox.phoneCommand({ action: 'list' }, 'phone', true);
+    expect(legacyPhoneStateSchema.safeParse(initial).success).toBe(false);
     expect(initial.accessRequests?.map(({ name }) => name)).toEqual(['Amber', 'Birch']);
     const [amberRequest, birchRequest] = initial.accessRequests!;
     expect(initial.accessRequests?.map(({ creatorGroup }) => creatorGroup)).toEqual([0, 0]);
@@ -349,7 +361,7 @@ describe('shared Bot mailbox', () => {
     }, 'phone')).rejects.toBeInstanceOf(MailboxAccessSameCreatorError);
     const allowed = await f.mailbox.phoneCommand({
       action: 'allow_access', requestId: amberRequest!.id, scope,
-    }, 'phone');
+    }, 'phone', true);
     expect(allowed.grants.map(({ cloudSessionId }) => cloudSessionId)).toEqual([amber!.sessionId]);
     expect(allowed.accessRequests).toEqual([{ ...birchRequest, replacesGrant: true }]);
 
@@ -421,7 +433,7 @@ describe('shared Bot mailbox', () => {
         }],
       });
     });
-    const state = await f.mailbox.phoneCommand({ action: 'list' }, 'phone');
+    const state = await f.mailbox.phoneCommand({ action: 'list' }, 'phone', true);
     expect(state.accessRequests?.map(({ name, nameFromBot }) => [name, nameFromBot])).toEqual(
       sessionIds.map((_, i) => [`Title ${i}`, false]),
     );

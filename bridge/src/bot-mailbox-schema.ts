@@ -115,6 +115,10 @@ export const mailboxPhoneCommandSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('decide'), requestId, approve: z.boolean() }).strict(),
   ...mailboxAccessCommandSchema.options,
 ]);
+export const mailboxPhoneRequestSchema = z.union([
+  mailboxPhoneCommandSchema,
+  z.object({ command: mailboxPhoneCommandSchema, accessRequestDetails: z.literal(true) }).strict(),
+]);
 
 export const mailboxPublicStateSchema = z
   .object({

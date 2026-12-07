@@ -320,6 +320,17 @@ describe('authenticated Desktop Bridge service', () => {
     expect(phoneCommand).toHaveBeenCalledWith(decision, DEVICE_ID);
   });
 
+  it('accepts a signed phone request for access details without changing legacy mailbox requests', async () => {
+    const view = { configured: true, phoneManagement: true, tag: 'mailbox', grants: [], workspaces: [], pending: [] };
+    const phoneCommand = jest.fn().mockResolvedValue(view);
+    const bridge = service({ mailbox: { phoneCommand } as unknown as BotMailbox });
+    const command = { action: 'list' };
+    expect(await bridge.handle(envelope(
+      'bot.mailbox', { command, accessRequestDetails: true }, ['bridge:health', 'session:create'],
+    ), context())).toEqual({ status: 200, body: view });
+    expect(phoneCommand).toHaveBeenCalledWith(command, DEVICE_ID, true);
+  });
+
   it('returns authenticated health with only enabled capabilities', async () => {
     const result = await service().handle(envelope('bridge.health', {}), context());
 

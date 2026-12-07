@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 import { statusLabels } from '@theme/tokens';
 import {
-  mailboxPhoneCommandSchema,
+  mailboxPhoneRequestSchema,
   mailboxPhoneStateSchema,
   type MailboxPhoneCommand,
   type MailboxPhoneState,
@@ -646,7 +646,7 @@ function bodyForMethod(method: SupportedMethod, input: unknown): object {
   if (method === 'bridge.platform') return bridgePlatformBodySchema.parse(input);
   if (method === 'bridge.version') return bridgeVersionBodySchema.parse(input);
   if (method === 'device.revoke') return deviceRevokeBodySchema.parse(input);
-  if (method === 'bot.mailbox') return mailboxPhoneCommandSchema.parse(input);
+  if (method === 'bot.mailbox') return mailboxPhoneRequestSchema.parse(input);
   if (method === 'session.list') return sessionListBodySchema.parse(input);
   if (method === 'session.load') return sessionLoadBodySchema.parse(input);
   if (method === 'session.activity') return sessionActivityBodySchema.parse(input);
@@ -1145,7 +1145,11 @@ export async function requestBotMailbox(
   if (!credential || isScreenshotFixtureMode()) {
     throw new ComputerBridgeError('This computer is not paired.', 'not_paired');
   }
-  const response = await requestComputer(credential, 'bot.mailbox', command);
+  const response = await requestComputer(credential, 'bot.mailbox', { command, accessRequestDetails: true })
+    .catch((error: unknown) => {
+      if (!(error instanceof ComputerBridgeError) || error.code !== 'invalid_request') throw error;
+      return requestComputer(credential, 'bot.mailbox', command);
+    });
   return mailboxPhoneStateSchema.parse(response.body);
 }
 

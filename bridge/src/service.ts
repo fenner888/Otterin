@@ -3,7 +3,7 @@ import { basename, win32 } from 'node:path';
 import { z } from 'zod';
 
 import { MailboxAccessSameCreatorError, MailboxAccessUnavailableError, type BotMailbox } from './bot-mailbox';
-import { mailboxPhoneCommandSchema, mailboxPhoneStateSchema } from './bot-mailbox-schema';
+import { mailboxPhoneRequestSchema, mailboxPhoneStateSchema } from './bot-mailbox-schema';
 
 import {
   activityEntrySchema,
@@ -932,7 +932,10 @@ export class BridgeService {
       const { device, body } = authorization.request;
       if (!this.dependencies.mailbox) return { status: 404, body: { error: 'not_found' } };
       try {
-        const view = await this.dependencies.mailbox.phoneCommand(mailboxPhoneCommandSchema.parse(body), device.deviceId);
+        const request = mailboxPhoneRequestSchema.parse(body);
+        const view = 'command' in request
+          ? await this.dependencies.mailbox.phoneCommand(request.command, device.deviceId, request.accessRequestDetails)
+          : await this.dependencies.mailbox.phoneCommand(request, device.deviceId);
         return { status: 200, body: mailboxPhoneStateSchema.parse(view) };
       } catch (error) {
         if (error instanceof MailboxAccessUnavailableError) {

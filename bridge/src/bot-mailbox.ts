@@ -273,9 +273,9 @@ export class BotMailbox {
     }
   }
 
-  async view(): Promise<MailboxPhoneState> {
+  async view(includeAccessRequestDetails = false): Promise<MailboxPhoneState> {
     return {
-      ...(await this.publicView()),
+      ...(await this.publicView(includeAccessRequestDetails)),
       pending: this.livePending().map(({ id, botId, workspaceName, prompt, expiresAt }) => ({
         id,
         botId,
@@ -286,7 +286,7 @@ export class BotMailbox {
     };
   }
 
-  async publicView() {
+  async publicView(includeAccessRequestDetails = true) {
     const state = this.registry.mailboxState();
     const { credentials, grants } = state;
     const options = credentials ? await this.workspaceOptions() : [];
@@ -300,10 +300,12 @@ export class BotMailbox {
       accessRequests: requests
         .map(({ id, name, nameFromBot, expiresAt, userId, cloudSessionId }) => ({
           id, name, nameFromBot, expiresAt,
-          sessionSuffix: cloudSessionId.slice(-8),
-          checkedInAt: Math.max(0, expiresAt - freshnessMs),
-          replacesGrant: grants.some((grant) => grant.userId === userId && grant.expiresAt > now),
-          creatorGroup: creators.indexOf(userId),
+          ...(includeAccessRequestDetails ? {
+            sessionSuffix: cloudSessionId.slice(-8),
+            checkedInAt: Math.max(0, expiresAt - freshnessMs),
+            replacesGrant: grants.some((grant) => grant.userId === userId && grant.expiresAt > now),
+            creatorGroup: creators.indexOf(userId),
+          } : {}),
         })),
       grants: grants.map(
         ({ botId, userId, cloudSessionId, workspaceId, status, start, expiresAt }) => ({
@@ -369,7 +371,7 @@ export class BotMailbox {
     await this.refuseInvalidPending(this.configurationRevision);
   }
 
-  async phoneCommand(command: MailboxPhoneCommand, deviceId: string): Promise<MailboxPhoneState> {
+  async phoneCommand(command: MailboxPhoneCommand, deviceId: string, includeAccessRequestDetails = false): Promise<MailboxPhoneState> {
     if (!this.canApprove(deviceId)) throw new Error('Phone not authorized');
     if (command.action === 'grant') {
       const { durationDays, ...scope } = command.grant;
@@ -382,7 +384,7 @@ export class BotMailbox {
       command.action === 'allow_all_access')
       await this.accessCommand(command, deviceId);
     if (command.action === 'list') await this.refresh();
-    return this.view();
+    return this.view(includeAccessRequestDetails);
   }
 
   async accessCommand(command: MailboxAccessCommand, deviceId?: string): Promise<void> {
