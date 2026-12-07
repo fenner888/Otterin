@@ -22,7 +22,7 @@ const repositorySchema = z
   .trim()
   .regex(/^[\w.-]+(?:\/[\w.-]+)+$/)
   .refine((value) => value.split('/').every((segment) => segment !== '.' && segment !== '..'))
-  .max(160);
+  .max(300);
 
 const handoffSchema = z
   .object({

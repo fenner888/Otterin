@@ -319,7 +319,7 @@ export function ComputerHandoffSheet({
                     className={inputClass}
                     autoCapitalize="none"
                     autoCorrect={false}
-                    maxLength={160}
+                    maxLength={300}
                     value={manualRepository}
                     onChangeText={setManualRepository}
                   />

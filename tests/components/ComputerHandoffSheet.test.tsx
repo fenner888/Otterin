@@ -116,9 +116,11 @@ describe('Local handoff preview', () => {
     },
   );
 
-  it.each(['mark/otterin', 'gitlab.example.com/group/subgroup/otterin'])(
-    'accepts valid repository path %s',
-    (repository) => {
+  it.each([
+    'mark/otterin',
+    'gitlab.example.com/group/subgroup/otterin',
+    `gitlab.example.com/${'subgroup/'.repeat(20)}otterin`,
+  ])('accepts valid repository path %s', (repository) => {
       expect(
         buildCloudHandoff({
           branch: 'main',
