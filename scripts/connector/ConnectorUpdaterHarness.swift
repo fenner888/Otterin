@@ -1,9 +1,11 @@
 import Foundation
+import Darwin
 
 @main
 struct ConnectorUpdaterHarness {
     static func main() async throws {
         try await checkRateLimitRetry()
+        checkInstallDiagnostics()
         let tag = "connector-v0.1.19"
         let name = "Otterin-Connector-0.1.19-macos-arm64.dmg"
         let url = URL(string: "https://github.com/fenner888/Otterin/releases/tag/\(tag)")!
@@ -50,6 +52,33 @@ struct ConnectorUpdaterHarness {
         try Data("tampered".utf8).write(to: image)
         precondition((try? ConnectorUpdater.verifyChecksum(of: image, sidecar: sidecar)) == nil)
         print("PASS release selection, redirect policy, version comparison and SHA-256")
+    }
+
+    static func checkInstallDiagnostics() {
+        func failingStage(_ code: Int32) -> ConnectorUpdateStage? {
+            do {
+                try ConnectorUpdater.stage(.replaceApp) {
+                    throw ConnectorUpdateError.systemCallFailed(errno: code)
+                }
+                return nil
+            } catch let failure as ConnectorUpdateFailure {
+                return failure.stage
+            } catch {
+                return nil
+            }
+        }
+        precondition(failingStage(EACCES) == .replaceAppPermission)
+        precondition(failingStage(EPERM) == .replaceAppPermission)
+        precondition(failingStage(EXDEV) == .replaceApp)
+        let failureArgument = ConnectorUpdater.failureArgument
+        precondition(ConnectorUpdater.restartFailureMessage(["Connector"]) == nil)
+        precondition(ConnectorUpdater.restartFailureMessage(["Connector", failureArgument, "replaceAppPermission"]) ==
+            ConnectorUpdateStage.replaceAppPermission.failureMessage())
+        precondition(ConnectorUpdater.restartFailureMessage(["Connector", failureArgument, "unrecognized"]) ==
+            "Could not finish installing the update.")
+        let homeApplications = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications")
+        let message = ConnectorUpdateStage.replaceAppPermission.failureMessage(installDirectory: homeApplications)
+        precondition(message.hasSuffix("its current folder: \(homeApplications.path)."))
     }
 
     static func checkRateLimitRetry() async throws {
