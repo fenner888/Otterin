@@ -639,6 +639,14 @@ internal sealed class ConnectorForm : Form
             Enabled = isActive,
             Margin = new Padding(0, 4, 0, 0),
         };
+        var autoApprove = new CheckBox
+        {
+            Text = "Allow auto-approve",
+            AutoSize = true,
+            Checked = device.AllowSessionAutoApprove,
+            Enabled = isActive,
+            Margin = new Padding(0, 4, 0, 0),
+        };
 
         card.Controls.Add(nameLabel);
         card.Controls.Add(pairedLabel);
@@ -655,6 +663,7 @@ internal sealed class ConnectorForm : Form
         card.Controls.Add(viewSessions);
         card.Controls.Add(sendPrompts);
         card.Controls.Add(startSessions);
+        card.Controls.Add(autoApprove);
 
         if (isActive)
         {
@@ -665,11 +674,13 @@ internal sealed class ConnectorForm : Form
                     device.DeviceId,
                     viewSessions.Checked,
                     sendPrompts.Checked,
-                    startSessions.Checked);
+                    startSessions.Checked,
+                    autoApprove.Checked);
             };
             viewSessions.CheckedChanged += savePermissions;
             sendPrompts.CheckedChanged += savePermissions;
             startSessions.CheckedChanged += savePermissions;
+            autoApprove.CheckedChanged += savePermissions;
 
             var revokeButton = new Button
             {
@@ -688,7 +699,8 @@ internal sealed class ConnectorForm : Form
         string deviceId,
         bool allowSessionContent,
         bool allowSessionPrompt,
-        bool allowSessionCreate)
+        bool allowSessionCreate,
+        bool allowSessionAutoApprove)
     {
         await SendCommandAsync(new
         {
@@ -698,6 +710,7 @@ internal sealed class ConnectorForm : Form
             allowSessionContent,
             allowSessionPrompt,
             allowSessionCreate,
+            allowSessionAutoApprove,
         });
     }
 
@@ -916,4 +929,5 @@ internal sealed class ConnectorDevice
     [JsonPropertyName("allowSessionContent")] public bool AllowSessionContent { get; init; }
     [JsonPropertyName("allowSessionPrompt")] public bool AllowSessionPrompt { get; init; }
     [JsonPropertyName("allowSessionCreate")] public bool AllowSessionCreate { get; init; }
+    [JsonPropertyName("allowSessionAutoApprove")] public bool AllowSessionAutoApprove { get; init; }
 }

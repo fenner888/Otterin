@@ -141,6 +141,8 @@ export default function HomeScreen() {
   const [autoApproveEnabled, setAutoApproveEnabled] = useState(false);
   const [companionActive, setCompanionActive] = useState(false);
   const bridgeFeatures = useComputerBridgeFeatures(computer?.bridgeId ?? '', Boolean(computer));
+  const canConfigureAutoApprove =
+    bridgeFeatures.data?.autoApprove === true && bridgeFeatures.data.autoApproveGranted === true;
   const setAutoApproveSession = useAppPreferences((state) => state.setAutoApproveSession);
 
   useEffect(() => {
@@ -340,12 +342,12 @@ export default function HomeScreen() {
         workspaceId: selectedWorkspaceId,
         modelId: selectedModelId ?? localOptions.data?.defaultModelId ?? null,
         text: prompt.trim().slice(0, MAX_PROMPT),
-        ...(bridgeFeatures.data?.autoApprove === true ? { autoApprove: autoApproveEnabled } : {}),
+        ...(canConfigureAutoApprove ? { autoApprove: autoApproveEnabled } : {}),
       },
       {
         onSuccess: ({ sessionId }) => {
           hapticSuccess();
-          if (autoApproveEnabled) {
+          if (canConfigureAutoApprove && autoApproveEnabled) {
             setAutoApproveSession(computer.bridgeId, sessionId, true);
           }
           setPrompt('');
@@ -512,7 +514,7 @@ export default function HomeScreen() {
                     )}
                   </View>
                   <View className="flex-row items-center gap-1">
-                    {bridgeFeatures.data?.autoApprove === true && (
+                    {canConfigureAutoApprove && (
                       <Pressable
                         className="h-10 w-10 items-center justify-center rounded-full"
                         onPress={toggleAutoApprove}

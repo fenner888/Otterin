@@ -121,6 +121,7 @@ export const computerBridgeFeaturesSchema = z
     permissionPrompts: z.boolean().optional(),
     sessionCancel: z.boolean().optional(),
     autoApprove: z.boolean().optional(),
+    autoApproveGranted: z.boolean().optional(),
   })
   .passthrough();
 const computerGrantsSchema = z
@@ -1498,6 +1499,10 @@ export async function getComputerBridgeHealth(bridgeId: string): Promise<Compute
 
 export async function getComputerBridgeFeatures(bridgeId: string): Promise<ComputerBridgeFeatures> {
   return (await openComputerBridge(bridgeId)).getFeatures();
+}
+
+export function invalidateComputerBridgeFeatures(bridgeId: string): void {
+  bridgeFeaturesCache.delete(bridgeId);
 }
 
 export async function getComputerBridgePresentation(
