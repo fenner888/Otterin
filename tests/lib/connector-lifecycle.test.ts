@@ -38,7 +38,7 @@ describe('macOS Connector lifecycle', () => {
     expect(updaterSource).toContain('https://api.github.com/repos/fenner888/Otterin/releases/latest');
     expect(updaterSource).toContain('["attach", "-readonly", "-nobrowse", "-noautoopen"');
     expect(updaterSource).toContain('["--verify", "--deep", "--strict", candidate.path]');
-    expect(updaterSource).toContain('["--verify", "--strict", "-R", requirement, candidate.path]');
+    expect(updaterSource).toContain('["--verify", "--strict", "-R", "=\\(requirement)", candidate.path]');
     expect(updaterSource).toContain('kSecCodeInfoTeamIdentifier');
     expect(updaterSource).toContain('["--assess", "--type", "execute"');
     expect(updaterSource).toContain('UInt32(RENAME_SWAP)');

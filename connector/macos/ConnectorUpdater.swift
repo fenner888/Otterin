@@ -305,7 +305,7 @@ enum ConnectorUpdater {
             }
             let requirement = try signatureRequirement(for: installed)
             try run("/usr/bin/codesign", ["--verify", "--deep", "--strict", candidate.path])
-            try run("/usr/bin/codesign", ["--verify", "--strict", "-R", requirement, candidate.path])
+            try run("/usr/bin/codesign", ["--verify", "--strict", "-R", "=\(requirement)", candidate.path])
             guard Bundle(url: candidate)?.bundleIdentifier == Bundle.main.bundleIdentifier else {
                 throw ConnectorUpdateError.invalidSignature
             }
