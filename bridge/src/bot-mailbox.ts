@@ -287,12 +287,16 @@ export class BotMailbox {
     const state = this.registry.mailboxState();
     const { credentials, grants } = state;
     const options = credentials ? await this.workspaceOptions() : [];
+    const now = this.now();
     return {
       configured: Boolean(credentials),
       phoneManagement: Boolean(credentials?.phoneManagement),
       tag: this.tag,
-      accessRequests: pendingAccess(state, this.now())
-        .map(({ id, name, nameFromBot, expiresAt }) => ({ id, name, nameFromBot, expiresAt })),
+      accessRequests: pendingAccess(state, now)
+        .map(({ id, name, nameFromBot, expiresAt, userId }) => ({
+          id, name, nameFromBot, expiresAt,
+          replacesGrant: grants.some((grant) => grant.userId === userId && grant.expiresAt > now),
+        })),
       grants: grants.map(
         ({ botId, userId, cloudSessionId, workspaceId, status, start, expiresAt }) => ({
           botId,

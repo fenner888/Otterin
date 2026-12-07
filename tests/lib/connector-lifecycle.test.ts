@@ -180,6 +180,11 @@ describe('Windows Connector updates', () => {
 describe('Windows Connector Bot mailbox', () => {
   const source = readFileSync(resolve(__dirname, '../../connector/windows/Program.cs'), 'utf8');
 
+  it('warns when allowing a request will replace a current grant', () => {
+    expect(source).toContain('[JsonPropertyName("replacesGrant")]');
+    expect(source).toMatch(/if \(request\.ReplacesGrant\)\s+panel\.Controls\.Add\(new Label \{ Text = "Allowing replaces this Bot's current grant"/);
+  });
+
   it('offers owner decisions for waiting requests through the shared mailbox IPC', () => {
     expect(source).toContain('[JsonPropertyName("accessRequests")]');
     expect(source).toContain('Name given by the Bot');

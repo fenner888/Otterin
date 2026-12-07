@@ -19,6 +19,8 @@ const accessRequestSchema = z.object({
 }).strict();
 const publicAccessRequestSchema = accessRequestSchema.pick({
   id: true, name: true, nameFromBot: true, expiresAt: true,
+}).extend({
+  replacesGrant: z.boolean().optional(),
 });
 export const mailboxHelloSchema = z.object({
   action: z.literal('hello'),

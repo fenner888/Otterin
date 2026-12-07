@@ -699,6 +699,8 @@ internal sealed class ConnectorForm : Form
             panel.Controls.Add(heading);
             if (request.NameFromBot)
                 panel.Controls.Add(new Label { Text = "Name given by the Bot", AutoSize = true });
+            if (request.ReplacesGrant)
+                panel.Controls.Add(new Label { Text = "Allowing replaces this Bot's current grant", AutoSize = true });
             var row = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
             var allow = new Button { Text = "Allow", AccessibleName = $"Allow {request.Name}", AutoSize = true };
             var dismiss = new Button { Text = "Dismiss", AccessibleName = $"Dismiss {request.Name}", AutoSize = true };
@@ -1341,6 +1343,7 @@ internal sealed class MailboxAccessRequest
     [JsonPropertyName("id")] public required string Id { get; init; }
     [JsonPropertyName("name")] public required string Name { get; init; }
     [JsonPropertyName("nameFromBot")] public bool NameFromBot { get; init; }
+    [JsonPropertyName("replacesGrant")] public bool ReplacesGrant { get; init; }
     [JsonPropertyName("expiresAt")] public long ExpiresAt { get; init; }
     public bool Expired => ExpiresAt <= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 }

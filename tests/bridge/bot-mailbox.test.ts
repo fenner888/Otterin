@@ -294,7 +294,9 @@ describe('shared Bot mailbox', () => {
     );
     await f.mailbox.refresh();
     const [request] = (await f.mailbox.publicView()).accessRequests;
-    expect(request).toEqual({ id: expect.any(String), name: 'Fra nkie', nameFromBot: true, expiresAt: NOW + 300_000 });
+    expect(request).toEqual({
+      id: expect.any(String), name: 'Fra nkie', nameFromBot: true, expiresAt: NOW + 300_000, replacesGrant: false,
+    });
     expect(f.replies).toEqual([MARKER + '{"result":"pending"}']);
     expect(f.listSessions).not.toHaveBeenCalled();
     expect(f.createSession).not.toHaveBeenCalled();
@@ -347,7 +349,7 @@ describe('shared Bot mailbox', () => {
       action: 'allow_access', requestId: amberRequest!.id, scope,
     }, 'phone');
     expect(allowed.grants.map(({ cloudSessionId }) => cloudSessionId)).toEqual([amber!.sessionId]);
-    expect(allowed.accessRequests).toEqual([birchRequest]);
+    expect(allowed.accessRequests).toEqual([{ ...birchRequest, replacesGrant: true }]);
 
     f.setSessions(...sessions.map(({ sessionId }) => f.session({ session_id: sessionId })));
     const restarted = await f.restart();
