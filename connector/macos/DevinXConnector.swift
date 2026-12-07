@@ -28,6 +28,7 @@ private struct MailboxWorkspace: Decodable, Identifiable {
 }
 
 private struct MailboxGrant: Decodable, Identifiable {
+    let name: String?
     let botId: String
     let userId: String
     let cloudSessionId: String
@@ -655,6 +656,58 @@ private final class ConnectorModel: ObservableObject {
     }
 }
 
+// The same transparent artwork used by the iPhone and Windows Connector.
+// Trim transparent padding so the visible wordmark aligns with its subtitle.
+private enum ConnectorBrand {
+    static let otter = image("icon-transparent")
+    static let wordmark = image("wordmark-transparent", trim: true)
+    static let wordmarkOnLight = image("wordmark-onlight", trim: true)
+
+    static func image(_ name: String, trim: Bool = false) -> NSImage {
+        guard let url = Bundle.main.url(forResource: name, withExtension: "png"),
+              let source = NSImage(contentsOf: url) else { return NSImage(size: .zero) }
+        guard trim, let data = source.tiffRepresentation,
+              let bitmap = NSBitmapImageRep(data: data), let cgImage = bitmap.cgImage else { return source }
+        var left = bitmap.pixelsWide
+        var top = bitmap.pixelsHigh
+        var right = 0
+        var bottom = 0
+        for y in 0..<bitmap.pixelsHigh {
+            for x in 0..<bitmap.pixelsWide where (bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0 {
+                left = min(left, x)
+                top = min(top, y)
+                right = max(right, x + 1)
+                bottom = max(bottom, y + 1)
+            }
+        }
+        guard right > left, bottom > top,
+              let cropped = cgImage.cropping(to: CGRect(x: left, y: top, width: right - left, height: bottom - top)) else { return source }
+        return NSImage(cgImage: cropped, size: NSSize(width: cropped.width, height: cropped.height))
+    }
+
+    static var menuBarIcon: NSImage {
+        let image = NSImage(size: NSSize(width: 20, height: 20), flipped: false) { rect in
+            otter.draw(in: rect)
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+}
+
+private struct ConnectorCardStyle: GroupBoxStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            configuration.label.font(.system(size: 16, weight: .semibold))
+            configuration.content
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color(nsColor: .separatorColor), lineWidth: 1))
+    }
+}
+
 private struct StatusRow: View {
     let symbol: String
     let title: String
@@ -667,8 +720,8 @@ private struct StatusRow: View {
                 .foregroundStyle(available ? .green : .secondary)
                 .frame(width: 20)
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.headline)
-                Text(detail).font(.caption).foregroundStyle(.secondary)
+                Text(title).font(.system(size: 15, weight: .semibold))
+                Text(detail).font(.system(size: 14)).foregroundStyle(.secondary)
             }
             Spacer()
         }
@@ -847,16 +900,26 @@ private struct MailboxView: View {
                         }
                         ForEach(mailbox.grants) { grant in
                             VStack(alignment: .leading) {
-                                Text(grant.botId).font(.headline)
-                                Text("\(grant.userId) · \(grant.cloudSessionId)").textSelection(.enabled)
-                                Text(mailbox.workspaces.first { $0.id == grant.workspaceId }?.name ?? "Workspace unavailable")
-                                Text(grant.workspaceId).font(.caption).textSelection(.enabled)
-                                Text([grant.status ? "Read status" : nil, grant.start ? "Request starts" : nil].compactMap { $0 }.joined(separator: ", "))
-                                Text(Date(timeIntervalSince1970: grant.expiresAt / 1_000), style: .date)
+                                Text(grant.name.flatMap { $0.isEmpty ? nil : $0 } ?? "Connected Bot").font(.system(size: 15, weight: .semibold))
+                                Text("Workspace: \(mailbox.workspaces.first { $0.id == grant.workspaceId }?.name ?? "Workspace unavailable")")
+                                Text([grant.status ? "Read status" : nil, grant.start ? "Request starts (iPhone approval)" : nil].compactMap { $0 }.joined(separator: " · "))
+                                    .foregroundStyle(.secondary)
+                                Text("Expires \(Date(timeIntervalSince1970: grant.expiresAt / 1_000).formatted(date: .abbreviated, time: .shortened))")
+                                    .foregroundStyle(.secondary)
+                                DisclosureGroup("Details") {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        Text("Bot ID: \(grant.botId)")
+                                        Text("Creator ID: \(grant.userId)")
+                                        Text("Session ID: \(grant.cloudSessionId)")
+                                        Text("Workspace ID: \(grant.workspaceId)")
+                                    }
+                                    .textSelection(.enabled)
+                                }
                                 Button("Revoke grant", role: .destructive) {
                                     model.mailboxCommand("mailbox_revoke", ["userId": grant.userId])
                                 }
                             }
+                            .padding(.vertical, 12)
                         }
                         Divider()
                         DisclosureGroup("Add manually") {
@@ -870,7 +933,7 @@ private struct MailboxView: View {
                                         Text("\(workspace.name) · \(workspace.id.suffix(8))").tag(workspace.id)
                                     }
                                 }
-                                if !workspaceId.isEmpty { Text(workspaceId).font(.caption).textSelection(.enabled) }
+                                if !workspaceId.isEmpty { Text("Workspace ID: \(workspaceId)").font(.system(size: 14)).textSelection(.enabled) }
                                 Toggle("Read workspace status", isOn: $status)
                                 Toggle("Request starts (iPhone approval required)", isOn: $start)
                                 Stepper("Expires in \(days) day(s)", value: $days, in: 1...30)
@@ -895,6 +958,7 @@ private struct MailboxView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(6)
         }
+        .onAppear { phoneManagement = model.mailbox?.phoneManagement ?? false }
         .onChange(of: model.mailbox?.phoneManagement) { value in phoneManagement = value ?? false }
     }
 }
@@ -902,271 +966,352 @@ private struct MailboxView: View {
 private struct ConnectorView: View {
     @ObservedObject var model: ConnectorModel
     @State private var showingOlderDevicesConfirmation = false
+    @State private var selectedPage = Page.thisMac
+    @Environment(\.colorScheme) private var colorScheme
+
+    private enum Page: CaseIterable { case thisMac, botAccess, settings }
+
+    private var header: some View {
+        HStack(spacing: 18) {
+            Image(nsImage: ConnectorBrand.otter)
+                .resizable()
+                .scaledToFit()
+                .frame(width: 80, height: 80)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 6) {
+                Image(nsImage: colorScheme == .dark ? ConnectorBrand.wordmark : ConnectorBrand.wordmarkOnLight)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 160, height: 39, alignment: .leading)
+                    .accessibilityLabel("Otterin")
+                Text("Connector")
+                    .font(.system(size: 22, weight: .semibold))
+                Button { selectedPage = .thisMac } label: {
+                    Label(model.status.label, systemImage: model.status.symbol)
+                        .foregroundStyle(statusColor)
+                        .multilineTextAlignment(.leading)
+                }
+                .buttonStyle(.plain)
+                .help("Show this Mac’s connection")
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 28)
+        .padding(.top, 32)
+    }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 22) {
-                VStack(spacing: 8) {
-                    Image(systemName: model.status.symbol)
-                        .font(.system(size: 34, weight: .semibold))
-                        .foregroundStyle(statusColor)
-                    Text("Otterin Connector")
-                        .font(.system(size: 28, weight: .semibold))
-                    Text(model.status.label)
-                        .foregroundStyle(.secondary)
+        VStack(spacing: 18) {
+            header
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                let count = model.mailbox?.accessRequests?.filter { $0.expiry > context.date }.count ?? 0
+                Picker("Connector page", selection: $selectedPage) {
+                    Text("This Mac").tag(Page.thisMac)
+                    Text(count > 0 ? "Bot access (\(count))" : "Bot access").tag(Page.botAccess)
+                    Text(model.availableUpdate == nil ? "Settings" : "Settings · Update").tag(Page.settings)
                 }
-
-                GroupBox {
-                    VStack(spacing: 14) {
-                        StatusRow(
-                            symbol: "network",
-                            title: "Tailscale",
-                            detail: model.transportLabel,
-                            available: model.status != .starting
-                        )
-                        Divider()
-                        StatusRow(
-                            symbol: "terminal",
-                            title: "Devin for Terminal",
-                            detail: model.cliDetected ? "Detected securely" : "Not detected — pairing only",
-                            available: model.cliDetected
-                        )
-                    }
-                    .padding(6)
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .onMoveCommand { direction in
+                    guard direction == .left || direction == .right,
+                          let index = Page.allCases.firstIndex(of: selectedPage) else { return }
+                    let next = max(0, min(Page.allCases.count - 1, index + (direction == .right ? 1 : -1)))
+                    selectedPage = Page.allCases[next]
                 }
-
-                GroupBox {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text("Connector \(model.currentVersion)").font(.headline)
-                            Spacer()
-                            Button(model.isCheckingUpdate ? "Checking…" : "Check for updates") {
-                                model.checkForUpdate()
-                            }
-                            .disabled(model.isCheckingUpdate || model.isInstallingUpdate)
-                            .disabled(model.updateRetryDate != nil)
-                            .accessibilityLabel("Check for Otterin Connector updates")
-                        }
-                        if let message = model.updateCheckMessage {
-                            Text(message).font(.caption).foregroundStyle(.secondary)
-                        }
-                        if let message = model.updateInstallMessage {
-                            Text(message).font(.caption).foregroundStyle(.secondary)
-                        }
-                        if let failure = model.updateInstallFailure {
-                            Text(failure)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Button("Open release page") { model.openAvailableUpdate() }
-                        }
-                    }
-                    .padding(6)
-                }
-
-                if let update = model.availableUpdate {
-                    GroupBox {
-                        HStack(spacing: 12) {
-                            Image(systemName: "arrow.down.circle.fill")
-                                .foregroundStyle(.blue)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("Update available").font(.headline)
-                                Text("\(update.tagName) will be verified and installed on this Mac. Connector will restart. Your pairing is kept.")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Button("Install update") { model.installUpdate() }
-                                .disabled(model.isCheckingUpdate || model.isInstallingUpdate)
-                        }
-                        .padding(6)
-                    }
-                }
-
-                if let deviceName = model.pendingDeviceName {
-                    GroupBox("Pairing request") {
-                        VStack(alignment: .leading, spacing: 14) {
-                            Label(deviceName, systemImage: "iphone")
-                                .font(.headline)
-                            Text("Approve only if this is the iPhone in your hand.")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                            Toggle("Allow session titles and message history", isOn: $model.allowSessionContent)
-                            Text("Message steering is a separate permission added after read-only pairing is validated.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            HStack {
-                                Button("Deny", role: .destructive) { model.deny() }
-                                Spacer()
-                                Button("Approve iPhone") { model.approve() }
-                                    .buttonStyle(.borderedProminent)
-                            }
-                        }
-                        .padding(6)
-                    }
-                } else if let qrImage = model.qrImage {
-                    VStack(spacing: 12) {
-                        Image(nsImage: qrImage)
-                            .interpolation(.none)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: 360, height: 360)
-                            .accessibilityLabel("Otterin iPhone pairing QR code")
-                        Text("On iPhone: Otterin → Your computer → Pair a computer → Scan pairing code")
-                            .font(.callout)
-                            .multilineTextAlignment(.center)
-                        Text("The code refreshes automatically and is valid only for this local device.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                        Button("Generate new code") { model.regenerateCode() }
-                    }
-                }
-
-                if let diagnostic = model.pairingDiagnostic {
-                    Text(diagnostic)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                }
-
-                if !model.devices.isEmpty {
-                    let activeDevices = model.devices.filter { $0.status == "active" }
-                    let keep = activeDevices.first
-                    let older = Array(activeDevices.dropFirst())
-
-                    GroupBox("Paired iPhones") {
-                        VStack(spacing: 0) {
-                            if !older.isEmpty, let keep = keep {
-                                VStack(alignment: .leading, spacing: 10) {
-                                    HStack(alignment: .top, spacing: 8) {
-                                        Image(systemName: "exclamationmark.triangle.fill")
-                                            .foregroundStyle(.orange)
-                                        Text("\(older.count) older iPhone\(older.count == 1 ? "" : "s") can still connect to this Mac. Revoke any you no longer use.")
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    Button("Revoke older iPhones…", role: .destructive) {
-                                        showingOlderDevicesConfirmation = true
-                                    }
-                                    .confirmationDialog(
-                                        "Revoke \(older.count) older iPhone\(older.count == 1 ? "" : "s")?",
-                                        isPresented: $showingOlderDevicesConfirmation,
-                                        titleVisibility: .visible
-                                    ) {
-                                        Button("Revoke \(older.count)", role: .destructive) {
-                                            model.revokeDevices(older)
-                                        }
-                                        Button("Cancel", role: .cancel) {}
-                                    } message: {
-                                        Text("Only \(keep.deviceName), paired \(Date(timeIntervalSince1970: keep.pairedAt / 1_000).formatted(date: .abbreviated, time: .shortened)), stays connected. Revoked iPhones must pair again.")
-                                    }
-                                }
-                                .padding(12)
-                                Divider()
-                            }
-                            ForEach(model.devices) { device in
-                                VStack(alignment: .leading, spacing: 10) {
-                                    HStack {
-                                        Label(device.deviceName, systemImage: "iphone")
-                                            .font(.headline)
-                                        Spacer()
-                                        if device.id == keep?.id {
-                                            Text("Most recent")
-                                                .font(.caption)
-                                                .foregroundStyle(.blue)
-                                        }
-                                        Text(device.status == "active" ? "Active" : "Revoked")
-                                            .font(.caption)
-                                            .foregroundStyle(device.status == "active" ? .green : .secondary)
-                                    }
-                                    Text("Paired \(Date(timeIntervalSince1970: device.pairedAt / 1_000).formatted(date: .abbreviated, time: .shortened))")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                    Toggle("Read session titles and history", isOn: Binding(
-                                        get: { device.allowSessionContent },
-                                        set: { model.updateDevice(device, content: $0) }
-                                    ))
-                                    .disabled(device.status != "active")
-                                    Toggle("Send messages to sessions", isOn: Binding(
-                                        get: { device.allowSessionPrompt },
-                                        set: { model.updateDevice(device, prompt: $0) }
-                                    ))
-                                    .disabled(device.status != "active")
-                                    Toggle("Create new sessions", isOn: Binding(
-                                        get: { device.allowSessionCreate },
-                                        set: { model.updateDevice(device, create: $0) }
-                                    ))
-                                    .disabled(device.status != "active")
-                                    Toggle("Allow auto-approve", isOn: Binding(
-                                        get: { device.allowSessionAutoApprove == true },
-                                        set: { model.updateDevice(device, autoApprove: $0) }
-                                    ))
-                                    .disabled(device.status != "active")
-                                    if device.status == "active" {
-                                        Button("Revoke iPhone", role: .destructive) {
-                                            model.revokeDevice(device)
-                                        }
-                                    }
-                                }
-                                .padding(.vertical, 12)
-                                if device.id != model.devices.last?.id { Divider() }
-                            }
-                        }
-                        .padding(6)
-                    }
-                }
-
-                if case let .failed(message) = model.status {
-                    GroupBox {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text(message).foregroundStyle(.red)
-                            Button("Try again") { model.start() }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(6)
-                    }
-                }
-
-                MailboxView(model: model)
-
-                Toggle("Open Otterin Connector when I log in", isOn: Binding(
-                    get: { model.launchAtLogin },
-                    set: { model.setLaunchAtLogin($0) }
-                ))
-                .toggleStyle(.switch)
-
-                Text("You can close this window. Otterin Connector keeps running from the menu bar until you choose Quit.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-
-                Text("Version \(model.currentVersion)")
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.tertiary)
-
-                Button("Uninstall Otterin Connector", role: .destructive) {
-                    model.showingUninstallConfirmation = true
-                }
-                .disabled(model.isInstallingUpdate)
-                .disabled(model.status == .uninstalling)
-                .alert(
-                    "Uninstall Otterin Connector?",
-                    isPresented: $model.showingUninstallConfirmation
-                ) {
-                    Button("Cancel", role: .cancel) {}
-                    Button("Uninstall", role: .destructive) { model.uninstall() }
-                } message: {
-                    Text(
-                        "This removes the app, disables launch at login, and deletes this Mac’s Connector identity and paired-iPhone permissions. Pairing must be completed again after reinstalling."
-                    )
-                }
-
-                Text("Otterin is an independent, unofficial client and is not affiliated with Cognition AI.")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                .padding(.horizontal, 28)
             }
-            .padding(28)
+            ScrollView {
+                VStack(spacing: 22) {
+                    switch selectedPage {
+                    case .thisMac:
+                        connectionStatus
+                        pairing
+                        pairedDevices
+                        connectionFailure
+                    case .botAccess:
+                        MailboxView(model: model)
+                    case .settings:
+                        updateSettings
+                        appSettings
+                    }
+                }
+                .padding(.horizontal, 28)
+                .padding(.bottom, 28)
+                .padding(.top, 4)
+                .frame(maxWidth: .infinity)
+            }
+            .id(selectedPage)
         }
         .frame(minWidth: 520, minHeight: 700)
+        .font(.system(size: 14))
+        .buttonStyle(.bordered)
+        .controlSize(.large)
+        .tint(colorScheme == .dark
+            ? Color(red: 68 / 255, green: 137 / 255, blue: 1)
+            : Color(red: 49 / 255, green: 124 / 255, blue: 1))
+        .groupBoxStyle(ConnectorCardStyle())
+        .background(Color(nsColor: .windowBackgroundColor))
+        .onChange(of: model.pendingDeviceName) { name in
+            if name != nil { selectedPage = .thisMac }
+        }
+    }
+
+    @ViewBuilder private var connectionStatus: some View {
+        GroupBox {
+            VStack(spacing: 14) {
+                StatusRow(
+                    symbol: "network",
+                    title: "Tailscale",
+                    detail: model.transportLabel,
+                    available: model.status != .starting
+                )
+                Divider()
+                StatusRow(
+                    symbol: "terminal",
+                    title: "Devin for Terminal",
+                    detail: model.cliDetected ? "Detected securely" : "Not detected — pairing only",
+                    available: model.cliDetected
+                )
+            }
+            .padding(6)
+        }
+    }
+
+    @ViewBuilder private var pairing: some View {
+        if let deviceName = model.pendingDeviceName {
+            GroupBox("Pairing request") {
+                VStack(alignment: .leading, spacing: 14) {
+                    Label(deviceName, systemImage: "iphone")
+                        .font(.system(size: 15, weight: .semibold))
+                    Text("Approve only if this is the iPhone in your hand.")
+                        .font(.system(size: 14))
+                        .foregroundStyle(.secondary)
+                    Toggle("Allow session titles and message history", isOn: $model.allowSessionContent)
+                    Text("Message steering is a separate permission added after read-only pairing is validated.")
+                        .font(.system(size: 14))
+                        .foregroundStyle(.secondary)
+                    HStack {
+                        Button("Deny", role: .destructive) { model.deny() }
+                        Spacer()
+                        Button("Approve iPhone") { model.approve() }
+                            .buttonStyle(.borderedProminent)
+                    }
+                }
+                .padding(6)
+            }
+        } else if let qrImage = model.qrImage {
+            VStack(spacing: 12) {
+                Image(nsImage: qrImage)
+                    .interpolation(.none)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 360, height: 360)
+                    .accessibilityLabel("Otterin iPhone pairing QR code")
+                Text("On iPhone: Otterin → Your computer → Pair a computer → Scan pairing code")
+                    .font(.system(size: 14))
+                    .multilineTextAlignment(.center)
+                Text("The code refreshes automatically and is valid only for this local device.")
+                    .font(.system(size: 14))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                Button("Generate new code") { model.regenerateCode() }
+            }
+        }
+
+        if let diagnostic = model.pairingDiagnostic {
+            Text(diagnostic)
+                .font(.system(size: 14, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+        }
+    }
+
+    @ViewBuilder private var pairedDevices: some View {
+        if !model.devices.isEmpty {
+            let activeDevices = model.devices.filter { $0.status == "active" }
+            let keep = activeDevices.first
+            let older = Array(activeDevices.dropFirst())
+
+            GroupBox("Paired iPhones") {
+                VStack(spacing: 0) {
+                    if !older.isEmpty, let keep = keep {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(.orange)
+                                Text("\(older.count) older iPhone\(older.count == 1 ? "" : "s") can still connect to this Mac. Revoke any you no longer use.")
+                                    .foregroundStyle(.secondary)
+                            }
+                            Button("Revoke older iPhones…", role: .destructive) {
+                                showingOlderDevicesConfirmation = true
+                            }
+                            .confirmationDialog(
+                                "Revoke \(older.count) older iPhone\(older.count == 1 ? "" : "s")?",
+                                isPresented: $showingOlderDevicesConfirmation,
+                                titleVisibility: .visible
+                            ) {
+                                Button("Revoke \(older.count)", role: .destructive) {
+                                    model.revokeDevices(older)
+                                }
+                                Button("Cancel", role: .cancel) {}
+                            } message: {
+                                Text("Only \(keep.deviceName), paired \(Date(timeIntervalSince1970: keep.pairedAt / 1_000).formatted(date: .abbreviated, time: .shortened)), stays connected. Revoked iPhones must pair again.")
+                            }
+                        }
+                        .padding(12)
+                        Divider()
+                    }
+                    ForEach(model.devices) { device in
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Label(device.deviceName, systemImage: "iphone")
+                                    .font(.system(size: 15, weight: .semibold))
+                                Spacer()
+                                if device.id == keep?.id {
+                                    Text("Most recent")
+                                        .font(.system(size: 14))
+                                        .foregroundStyle(.blue)
+                                }
+                                Text(device.status == "active" ? "Active" : "Revoked")
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(device.status == "active" ? .green : .secondary)
+                            }
+                            Text("Paired \(Date(timeIntervalSince1970: device.pairedAt / 1_000).formatted(date: .abbreviated, time: .shortened))")
+                                .font(.system(size: 14))
+                                .foregroundStyle(.secondary)
+                            Toggle("Read session titles and history", isOn: Binding(
+                                get: { device.allowSessionContent },
+                                set: { model.updateDevice(device, content: $0) }
+                            ))
+                            .disabled(device.status != "active")
+                            Toggle("Send messages to sessions", isOn: Binding(
+                                get: { device.allowSessionPrompt },
+                                set: { model.updateDevice(device, prompt: $0) }
+                            ))
+                            .disabled(device.status != "active")
+                            Toggle("Create new sessions", isOn: Binding(
+                                get: { device.allowSessionCreate },
+                                set: { model.updateDevice(device, create: $0) }
+                            ))
+                            .disabled(device.status != "active")
+                            Toggle("Allow auto-approve", isOn: Binding(
+                                get: { device.allowSessionAutoApprove == true },
+                                set: { model.updateDevice(device, autoApprove: $0) }
+                            ))
+                            .disabled(device.status != "active")
+                            if device.status == "active" {
+                                Button("Revoke iPhone", role: .destructive) {
+                                    model.revokeDevice(device)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 12)
+                        if device.id != model.devices.last?.id { Divider() }
+                    }
+                }
+                .padding(6)
+            }
+        }
+    }
+
+    @ViewBuilder private var connectionFailure: some View {
+        if case let .failed(message) = model.status {
+            GroupBox {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(message).foregroundStyle(.red)
+                    Button("Try again") { model.start() }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(6)
+            }
+        }
+    }
+
+    @ViewBuilder private var updateSettings: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Connector \(model.currentVersion)").font(.system(size: 15, weight: .semibold))
+                    Spacer()
+                    Button(model.isCheckingUpdate ? "Checking…" : "Check for updates") {
+                        model.checkForUpdate()
+                    }
+                    .disabled(model.isCheckingUpdate || model.isInstallingUpdate)
+                    .disabled(model.updateRetryDate != nil)
+                    .accessibilityLabel("Check for Otterin Connector updates")
+                }
+                if let message = model.updateCheckMessage {
+                    Text(message).font(.system(size: 14)).foregroundStyle(.secondary)
+                }
+                if let message = model.updateInstallMessage {
+                    Text(message).font(.system(size: 14)).foregroundStyle(.secondary)
+                }
+                if let failure = model.updateInstallFailure {
+                    Text(failure)
+                        .font(.system(size: 14))
+                        .foregroundStyle(.secondary)
+                    Button("Open release page") { model.openAvailableUpdate() }
+                }
+            }
+            .padding(6)
+        }
+
+        if let update = model.availableUpdate {
+            GroupBox {
+                HStack(spacing: 12) {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .foregroundStyle(.blue)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Update available").font(.system(size: 15, weight: .semibold))
+                        Text("\(update.tagName) will be verified and installed on this Mac. Connector will restart. Your pairing is kept.")
+                            .font(.system(size: 14))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Install update") { model.installUpdate() }
+                        .disabled(model.isCheckingUpdate || model.isInstallingUpdate)
+                }
+                .padding(6)
+            }
+        }
+    }
+
+    @ViewBuilder private var appSettings: some View {
+        Toggle("Open Otterin Connector when I log in", isOn: Binding(
+            get: { model.launchAtLogin },
+            set: { model.setLaunchAtLogin($0) }
+        ))
+        .toggleStyle(.switch)
+
+        Text("You can close this window. Otterin Connector keeps running from the menu bar until you choose Quit.")
+            .font(.system(size: 14))
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+
+        Text("Version \(model.currentVersion)")
+            .font(.system(size: 14, design: .monospaced))
+            .foregroundStyle(.primary)
+
+        Button("Uninstall Otterin Connector", role: .destructive) {
+            model.showingUninstallConfirmation = true
+        }
+        .disabled(model.isInstallingUpdate)
+        .disabled(model.status == .uninstalling)
+        .alert(
+            "Uninstall Otterin Connector?",
+            isPresented: $model.showingUninstallConfirmation
+        ) {
+            Button("Cancel", role: .cancel) {}
+            Button("Uninstall", role: .destructive) { model.uninstall() }
+        } message: {
+            Text(
+                "This removes the app, disables launch at login, and deletes this Mac’s Connector identity and paired-iPhone permissions. Pairing must be completed again after reinstalling."
+            )
+        }
+
+        Text("Otterin is an independent, unofficial client and is not affiliated with Cognition AI.")
+            .font(.system(size: 14))
+            .foregroundStyle(.primary)
     }
 
     private var statusColor: Color {
@@ -1234,10 +1379,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     private func installStatusItem() {
         let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        statusItem.button?.image = NSImage(
-            systemSymbolName: "shippingbox.fill",
-            accessibilityDescription: "Otterin Connector"
-        )
+        statusItem.button?.image = ConnectorBrand.menuBarIcon
+        statusItem.button?.setAccessibilityLabel("Otterin Connector")
         let menu = NSMenu()
         let statusMenuItem = NSMenuItem(title: model.status.label, action: nil, keyEquivalent: "")
         statusMenuItem.isEnabled = false

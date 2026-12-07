@@ -208,6 +208,12 @@ copyFileSync(
   resolve(contentsRoot, 'Info.plist'),
 );
 buildApplicationIcon();
+for (const name of ['icon-transparent', 'wordmark-transparent', 'wordmark-onlight']) {
+  copyFileSync(
+    resolve(repositoryRoot, 'assets', 'brand', `${name}.png`),
+    resolve(resourcesRoot, `${name}.png`),
+  );
+}
 
 const runtimeBundle = await build({
   entryPoints: [resolve(repositoryRoot, 'dist', 'bridge', 'connector-cli.js')],
