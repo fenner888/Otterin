@@ -93,7 +93,6 @@ async function ensurePinnedNodeRuntime() {
   }
   if (!existsSync(nodePath)) {
     rmSync(extractRoot, { recursive: true, force: true });
-    mkdirSync(extractRoot, { recursive: true, mode: 0o700 });
     run(
       'powershell.exe',
       [
@@ -101,7 +100,8 @@ async function ensurePinnedNodeRuntime() {
         '-NoProfile',
         '-NonInteractive',
         '-Command',
-        'Expand-Archive -LiteralPath $env:DEVINX_NODE_ARCHIVE -DestinationPath $env:DEVINX_NODE_EXTRACT -Force',
+        "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; " +
+          '[System.IO.Compression.ZipFile]::ExtractToDirectory($env:DEVINX_NODE_ARCHIVE, $env:DEVINX_NODE_EXTRACT)',
       ],
       {
         env: {
