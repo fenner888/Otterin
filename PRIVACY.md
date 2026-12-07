@@ -12,7 +12,7 @@ When you use dictation, microphone audio is transcribed on the iPhone and is nev
 
 Otterin stores paired-device keys in the system Keychain. App preferences, compose drafts, session context, and the local session read cache stay on this device.
 
-Cloud access is off by default. If you enable it, Otterin stores your Devin personal access token and organization ID in the device Keychain and sends the token only to Devin over HTTPS to retrieve the organization's Cloud sessions and messages. Cloud results are held in memory, not persisted by Otterin. Local session content is not sent to Devin by this feature. Turning Cloud access off removes the stored token and clears the Cloud results from the app.
+Cloud access is off by default. If you enable it, Otterin stores your Devin personal access token and organization ID in the device Keychain and sends the token only to Devin over HTTPS. Cloud results are held in memory, not persisted by Otterin. If you choose to hand off a Local session, the app sends only the confirmed preview, which can include the workspace name and the repository, branch, and summary you enter. No transcript, diffs, or files are uploaded by handoff. Turning Cloud access off removes the stored token and clears the Cloud results from the app.
 
 Wiping local data removes paired-Mac keys, any stored Cloud credentials, and cached session data from this iPhone. Local-session responses may be held in memory and in the local session cache. The independently stored appearance choice may remain.
 

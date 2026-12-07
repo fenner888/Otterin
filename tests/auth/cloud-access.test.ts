@@ -5,6 +5,7 @@ import {
   getCloudSession,
   listCloudMessages,
   listCloudSessions,
+  sendCloudHandoff,
 } from '@api/cloudSessions';
 import {
   connectCloud,
@@ -132,5 +133,31 @@ describe('Cloud access', () => {
     expect(deleteSecret).toHaveBeenCalledWith('otterin.cloud.pat.v1');
     expect(useCloudAccess.getState().enabled).toBe(false);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('posts only the exact confirmed text to the requested v3 target', async () => {
+    const preview = 'Repository: mark/repo\nBranch: feature\n\nContinue.';
+    await expect(sendCloudHandoff(preview)).rejects.toThrow('Cloud access is off');
+    await connectCloud(credential, org);
+    await expect(sendCloudHandoff('   ')).rejects.toThrow('Enter a short handoff summary');
+    expect(fetchMock).not.toHaveBeenCalled();
+    fetchMock.mockResolvedValueOnce(json(example)).mockResolvedValueOnce(json(example));
+
+    await sendCloudHandoff(preview);
+    await sendCloudHandoff(preview, 'abcdef');
+    expect(
+      fetchMock.mock.calls.map(([uri, request]) => [uri, request?.method, request?.body]),
+    ).toEqual([
+      [
+        'https://api.devin.ai/v3/organizations/org-cloud-test/sessions',
+        'POST',
+        JSON.stringify({ prompt: preview }),
+      ],
+      [
+        'https://api.devin.ai/v3/organizations/org-cloud-test/sessions/devin-abcdef/messages',
+        'POST',
+        JSON.stringify({ message: preview }),
+      ],
+    ]);
   });
 });

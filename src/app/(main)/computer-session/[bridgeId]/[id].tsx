@@ -47,12 +47,14 @@ import {
   type ComputerLoadedSession,
 } from '@auth/computerBridge';
 import { useConnections } from '@auth/ConnectionContext';
+import { useCloudAccess } from '@auth/cloudAccess';
 import { computerTransportLabel } from '@auth/pairedComputers';
 import { ActivityGroup, groupActivity } from '@components/sessions/ActivityGroup';
 import { ComputerPermissionsSheet } from '@components/connections/ComputerPermissionsSheet';
 import { DevinMarkdown } from '@components/DevinMarkdown';
 import { DevinCompanion } from '@components/pets';
 import { ComputerModelPickerSheets } from '@components/sessions/ComputerModelPickerSheets';
+import { ComputerHandoffSheet } from '@components/sessions/ComputerHandoffSheet';
 import { ComputerElicitationCard } from '@components/sessions/ComputerElicitationCard';
 import {
   ComputerInteractionAnsweredRow,
@@ -282,6 +284,7 @@ export default function ComputerSessionDetailScreen() {
   const insets = useSafeAreaInsets();
   const window = useWindowDimensions();
   const { computers } = useConnections();
+  const cloudEnabled = useCloudAccess((state) => state.enabled);
   const [companionActive, setCompanionActive] = useState(false);
   const [keyboardVisible, setKeyboardVisible] = useState(false);
   const [composerHeight, setComposerHeight] = useState(0);
@@ -295,6 +298,7 @@ export default function ComputerSessionDetailScreen() {
   const [showModelPicker, setShowModelPicker] = useState(false);
   const [showVariantPicker, setShowVariantPicker] = useState(false);
   const [showPermissions, setShowPermissions] = useState(false);
+  const [showHandoff, setShowHandoff] = useState(false);
   const historyRef = useRef<ScrollView>(null);
   const nearBottomRef = useRef(true);
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -317,6 +321,10 @@ export default function ComputerSessionDetailScreen() {
     { timestamps: presentation.data?.messageTimestamps === true },
   );
   const refetchHistory = query.refetch;
+  const handoffWorkspace = cloudEnabled && mayReadContent ? query.data?.session.workspaceName : undefined;
+  useEffect(() => {
+    if (!handoffWorkspace) setShowHandoff(false);
+  }, [handoffWorkspace, bridgeId, sessionId]);
   const queryClient = useQueryClient();
   const currentBoard = queryClient.getQueryData<ComputerSessionBoard>(
     computerSessionsQueryKey(computers),
@@ -765,6 +773,15 @@ export default function ComputerSessionDetailScreen() {
             )}
           </View>
         </View>
+        {handoffWorkspace && (
+          <Pressable
+            className="ml-2 min-h-11 justify-center rounded-button bg-tint-secondary px-2"
+            accessibilityRole="button"
+            onPress={() => setShowHandoff(true)}
+          >
+            <Text className="text-brand-text text-text12">Hand off</Text>
+          </Pressable>
+        )}
       </View>
 
       <KeyboardAvoidingView
@@ -1177,6 +1194,13 @@ export default function ComputerSessionDetailScreen() {
           computerName={computer.computerName}
           grants={computerGrants.grants}
           source={computerGrants.source}
+        />
+      )}
+      {showHandoff && handoffWorkspace && (
+        <ComputerHandoffSheet
+          key={`${bridgeId}:${sessionId}`}
+          workspaceName={handoffWorkspace}
+          onClose={() => setShowHandoff(false)}
         />
       )}
     </SafeAreaView>

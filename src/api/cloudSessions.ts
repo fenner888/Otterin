@@ -14,6 +14,15 @@ const botIdSchema = z
   .regex(/^bot-[A-Za-z0-9_-]+$/)
   .max(128);
 const cursorSchema = z.string().min(1).max(4096);
+const handoffTextSchema = z
+  .string()
+  .max(2500)
+  .refine((text) => text.trim().length > 0);
+
+export const frankie = {
+  botId: 'bot-3a27bf35ea634f0994a0f0cb545b23fe',
+  userId: 'service-user-abc8bc2538054c07ba107dbea4bb8b9e',
+} as const;
 
 const cloudSessionSchema = z.object({
   session_id: sessionIdSchema,
@@ -82,7 +91,24 @@ export async function listCloudMessages(id: string, after?: string, signal?: Abo
   );
 }
 
+export async function sendCloudHandoff(
+  text: string,
+  target?: string,
+  signal?: AbortSignal,
+): Promise<CloudSession> {
+  const value = handoffTextSchema.safeParse(text);
+  if (!value.success) throw new Error('Enter a short handoff summary.');
+  return parseReply(
+    cloudSessionSchema,
+    await requestCloud(target ? `${sessionPath(target)}/messages` : '/sessions', {
+      body: target ? { message: value.data } : { prompt: value.data },
+      signal,
+    }),
+  );
+}
+
 export function cloudBotId(session: CloudSession): string | undefined {
+  if (session.user_id === frankie.userId) return frankie.botId;
   for (const candidate of [session.bot_id, session.user_id]) {
     const parsed = botIdSchema.safeParse(candidate);
     if (parsed.success) return parsed.data;

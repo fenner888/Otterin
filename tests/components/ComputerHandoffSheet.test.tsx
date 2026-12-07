@@ -1,0 +1,86 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { fireEvent, render, waitFor } from '@testing-library/react-native';
+import React from 'react';
+
+import { frankie, listCloudSessions, sendCloudHandoff } from '@api/cloudSessions';
+import { ComputerHandoffSheet } from '@components/sessions/ComputerHandoffSheet';
+
+const mockPush = jest.fn();
+jest.mock('expo-router', () => ({ useRouter: () => ({ push: mockPush }) }));
+jest.mock('react-native-safe-area-context', () => ({
+  SafeAreaView: ({ children }: { children: React.ReactNode }) => children,
+}));
+jest.mock('@theme/index', () => ({
+  useTheme: () => ({ tokens: { textLow: { hex: 'low' } } }),
+}));
+jest.mock('@api/cloudSessions', () => ({
+  ...jest.requireActual('@api/cloudSessions'),
+  listCloudSessions: jest.fn(),
+  sendCloudHandoff: jest.fn(),
+}));
+
+const session = {
+  session_id: 'frankie-session',
+  url: '',
+  status: 'running',
+  user_id: frankie.userId,
+  title: 'Frankie task',
+};
+
+function setup() {
+  const onClose = jest.fn();
+  const screen = render(
+    <QueryClientProvider
+      client={new QueryClient({ defaultOptions: { queries: { gcTime: Infinity } } })}
+    >
+      <ComputerHandoffSheet workspaceName="otterin" onClose={onClose} />
+    </QueryClientProvider>,
+  );
+  fireEvent.changeText(screen.getByLabelText('Repository'), 'mark/otterin');
+  fireEvent.changeText(screen.getByLabelText('Branch'), 'feature/handoff');
+  fireEvent.changeText(screen.getByLabelText('Handoff summary'), 'Continue tests.');
+  return { screen, onClose };
+}
+
+describe('Local handoff preview', () => {
+  beforeEach(() => {
+    jest.resetAllMocks();
+    jest.mocked(sendCloudHandoff).mockResolvedValue(session);
+    jest.mocked(listCloudSessions).mockResolvedValue({ items: [session], has_next_page: false });
+  });
+
+  it('waits for confirmation and sends only the preview to a new Cloud session', async () => {
+    const { screen, onClose } = setup();
+    const preview =
+      'Continue this task from Otterin.\nLocal workspace: otterin\nRepository: mark/otterin\nBranch: feature/handoff\n\nContinue tests.';
+    expect(screen.getByText(preview)).toBeTruthy();
+    expect(listCloudSessions).not.toHaveBeenCalled();
+    expect(sendCloudHandoff).not.toHaveBeenCalled();
+
+    fireEvent.press(screen.getByRole('button', { name: 'Confirm handoff' }));
+    expect(sendCloudHandoff).toHaveBeenCalledWith(preview, undefined, expect.any(AbortSignal));
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(mockPush).toHaveBeenCalledWith({
+      pathname: '/cloud/[id]',
+      params: { id: session.session_id },
+    });
+  });
+
+  it('requires a selected Bot session before a confirmed transfer', async () => {
+    const { screen } = setup();
+    fireEvent.press(screen.getByText('Existing Bot session'));
+    await screen.findByText('Frankie task');
+    fireEvent.press(screen.getByRole('button', { name: 'Confirm handoff' }));
+    expect(sendCloudHandoff).not.toHaveBeenCalled();
+    fireEvent.press(screen.getByText('Frankie task'));
+    fireEvent.press(screen.getByRole('button', { name: 'Confirm handoff' }));
+    await waitFor(() =>
+      expect(sendCloudHandoff).toHaveBeenCalledWith(
+        expect.stringContaining('Continue tests.'),
+        session.session_id,
+        expect.any(AbortSignal),
+      ),
+    );
+    await waitFor(() => expect(mockPush).toHaveBeenCalledTimes(1));
+  });
+});
