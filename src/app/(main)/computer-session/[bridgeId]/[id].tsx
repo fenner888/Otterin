@@ -709,14 +709,14 @@ export default function ComputerSessionDetailScreen() {
           ) : null}
           <View className="mt-0.5 flex-row items-center">
             <Ionicons name="desktop-outline" size={12} color={tokens.brandText.hex} />
-            <Text className="ml-1.5 text-brand-text text-text12" numberOfLines={1}>
+            <Text className="ml-1.5 min-w-0 shrink text-brand-text text-text12" numberOfLines={1}>
               {computerName}
             </Text>
             {(activityIndicatorKind || awaitingInteraction) && (
               <>
                 <Text className="mx-1.5 text-text-low text-text12">·</Text>
                 <View
-                  className="flex-row items-center"
+                  className="min-w-0 shrink flex-row items-center"
                   testID="computer-session-activity-indicator"
                 >
                   <View
@@ -729,9 +729,10 @@ export default function ComputerSessionDetailScreen() {
                   <Text
                     className={
                       awaitingInteraction
-                        ? 'text-brand-text text-text12'
-                        : 'text-text-low text-text12'
+                        ? 'min-w-0 shrink text-brand-text text-text12'
+                        : 'min-w-0 shrink text-text-low text-text12'
                     }
+                    numberOfLines={1}
                   >
                     {awaitingInteraction
                       ? 'Waiting for your answer'
@@ -742,7 +743,7 @@ export default function ComputerSessionDetailScreen() {
             )}
             <Text className="mx-1.5 text-text-low text-text12">·</Text>
             <Pressable
-              className="flex-row items-center rounded-full bg-tint-secondary px-2 py-0.5"
+              className="shrink-0 flex-row items-center rounded-full bg-tint-secondary px-2 py-0.5"
               onPress={() => setShowPermissions(true)}
               testID="computer-session-permissions-chip"
               accessibilityRole="button"
@@ -759,7 +760,7 @@ export default function ComputerSessionDetailScreen() {
             {query.data?.session.model && (
               <>
                 <Text className="mx-1.5 text-text-low text-text12">·</Text>
-                <Text className="text-text-low text-text12" numberOfLines={1}>
+                <Text className="min-w-0 shrink text-text-low text-text12" numberOfLines={1}>
                   {query.data.session.model.name}
                 </Text>
               </>
