@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 
 import { BotMailbox } from '../../bridge/src/bot-mailbox';
+import { maximumBotGrants } from '../../bridge/src/bot-mailbox-schema';
 import { encodeConnectorEvent, parseConnectorCommand } from '../../bridge/src/connector-ipc';
 import type { SessionDiscoveryAdapter } from '../../bridge/src/service';
 import { DesktopBridgeStateRepository, PersistentDeviceRegistry } from '../../bridge/src/state';
@@ -152,6 +153,28 @@ async function fixture(path = '/Users/tester/workspace') {
 }
 
 describe('shared Bot mailbox', () => {
+  it('prunes expired grants before enforcing capacity and identity uniqueness', async () => {
+    const f = await fixture();
+    await f.enable();
+    for (let index = 1; index < maximumBotGrants; index++) {
+      await f.mailbox.grant({
+        ...f.grant,
+        botId: `bot-${index}`,
+        userId: `user-${index}`,
+        cloudSessionId: `devin-${index}`,
+      });
+    }
+    const replacement = {
+      ...f.grant,
+      userId: 'service-user-replacement',
+      expiresAt: f.grant.expiresAt + 60_000,
+    };
+    await expect(f.mailbox.grant(replacement)).rejects.toThrow('Could not save grant');
+    f.setTime(f.grant.expiresAt);
+    await f.mailbox.grant(replacement);
+    expect((await f.mailbox.view()).grants).toEqual([replacement]);
+  });
+
   it('resolves a granted workspace beyond the visible options and denies an unavailable one without claiming work', async () => {
     const path = '/Users/tester/workspace';
     const f = await fixture(path);

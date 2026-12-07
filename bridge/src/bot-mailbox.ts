@@ -266,7 +266,10 @@ export class BotMailbox {
           (deviceId && (!state.credentials.phoneManagement || !this.canApprove(deviceId)))
         )
           return;
-        const other = state.grants.filter((entry) => entry.userId !== grant.userId);
+        const now = this.now();
+        const other = state.grants.filter(
+          (entry) => entry.expiresAt > now && entry.userId !== grant.userId,
+        );
         if (
           other.length >= maximumBotGrants ||
           other.some(
