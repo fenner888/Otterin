@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { Clipboard, Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { requestBotMailbox } from '@auth/computerBridge';
@@ -8,10 +8,119 @@ import { confirmAction } from '@lib/confirm';
 import { useTheme } from '@theme/index';
 import {
   phoneBotGrantInputSchema,
+  mailboxAccessCommandSchema,
   type MailboxPhoneCommand,
   type MailboxPhoneState,
 } from '../../bridge/src/bot-mailbox-schema';
 import { PrivacyShield } from './PrivacyShield';
+
+function AccessRequests({
+  mailbox,
+  busy,
+  send,
+}: {
+  mailbox: MailboxPhoneState;
+  busy: boolean;
+  send: (command: MailboxPhoneCommand) => void;
+}) {
+  const [workspaceId, setWorkspaceId] = useState<string>();
+  const [choosingWorkspace, setChoosingWorkspace] = useState(false);
+  const [status, setStatus] = useState(true);
+  const [start, setStart] = useState(false);
+  const [days, setDays] = useState('1');
+  const requests = mailbox.accessRequests ?? [];
+  if (!requests.length) return null;
+  const workspace = mailbox.workspaces.find(({ id }) => id === workspaceId) ?? mailbox.workspaces[0];
+  const scope = {
+    workspaceId: workspace?.id ?? '',
+    status,
+    start,
+    durationDays: /^([1-9]|[12][0-9]|30)$/.test(days) ? Number(days) : NaN,
+  };
+  const all = mailboxAccessCommandSchema.safeParse({
+    action: 'allow_all_access',
+    requestIds: requests.map(({ id }) => id),
+    scope,
+  });
+  const expired = (expiresAt: number) => expiresAt <= Date.now();
+  const controlsDisabled = busy || !all.success;
+  return (
+    <View className="gap-3">
+      <Text accessibilityRole="header" className="text-text-hi text-text16">Bot access requests</Text>
+      {mailbox.phoneManagement && (
+        <View className="gap-2">
+          <Text className="text-text-mid text-text14">Grant settings for the requests below</Text>
+          <MailboxButton
+            label={workspace ? `Workspace: ${workspace.name} · ${workspace.id.slice(-8)}` : 'No workspace available'}
+            disabled={busy || mailbox.workspaces.length < 2}
+            onPress={() => setChoosingWorkspace(!choosingWorkspace)}
+          />
+          {choosingWorkspace && mailbox.workspaces.map(({ id, name }) => (
+            <MailboxButton
+              key={id}
+              label={`${name} · ${id.slice(-8)}`}
+              selected={workspace?.id === id}
+              onPress={() => { setWorkspaceId(id); setChoosingWorkspace(false); }}
+            />
+          ))}
+          <MailboxButton label="Read workspace status" selected={status} onPress={() => setStatus(!status)} />
+          <MailboxButton label="Request starts (approval required)" selected={start} onPress={() => setStart(!start)} />
+          <Text className="text-text-hi text-text14">Grant expiry (1–30 days)</Text>
+          <TextInput
+            accessibilityLabel="Access grant expiry in days"
+            className="rounded-button bg-surface1 px-3 py-2 text-text-hi text-text14"
+            keyboardType="number-pad"
+            maxLength={2}
+            value={days}
+            onChangeText={setDays}
+          />
+          {requests.length > 1 && (
+            <MailboxButton
+              label="Allow all"
+              disabled={controlsDisabled || requests.some(({ expiresAt }) => expired(expiresAt))}
+              onPress={() => {
+                if (all.success && !requests.some(({ expiresAt }) => expired(expiresAt))) send(all.data);
+              }}
+            />
+          )}
+        </View>
+      )}
+      {requests.map((request) => (
+        <View key={request.id} className="rounded-card bg-surface1 p-3 gap-2">
+          <View className="flex-row items-center gap-3">
+            <View accessible={false} importantForAccessibility="no-hide-descendants" className="h-9 w-9 items-center justify-center rounded-full bg-tint-blue">
+              <Text className="text-text-hi text-text16">{Array.from(request.name)[0]?.toUpperCase()}</Text>
+            </View>
+            <View className="min-w-0 flex-1">
+              <Text className="text-text-hi text-text16">{request.name} wants access</Text>
+              {request.nameFromBot && (
+                <Text className="text-text-mid text-text14">Name given by the Bot</Text>
+              )}
+            </View>
+          </View>
+          {mailbox.phoneManagement && (
+            <View className="flex-row flex-wrap gap-2">
+              <MailboxButton
+                label={`Allow ${request.name}`}
+                disabled={controlsDisabled || expired(request.expiresAt)}
+                onPress={() => {
+                  if (all.success && !expired(request.expiresAt)) {
+                    send({ action: 'allow_access', requestId: request.id, scope });
+                  }
+                }}
+              />
+              <MailboxButton
+                label={`Dismiss ${request.name}`}
+                disabled={busy || expired(request.expiresAt)}
+                onPress={() => send({ action: 'dismiss_access', requestId: request.id })}
+              />
+            </View>
+          )}
+        </View>
+      ))}
+    </View>
+  );
+}
 
 function MailboxButton({
   label,
@@ -71,6 +180,8 @@ function MailboxSheet({ computer, close }: { computer: PairedComputerSummary; cl
   const [status, setStatus] = useState(true);
   const [start, setStart] = useState(false);
   const [days, setDays] = useState('1');
+  const [addingManually, setAddingManually] = useState(false);
+  const [copiedCheckIn, setCopiedCheckIn] = useState(false);
 
   async function send(command: MailboxPhoneCommand) {
     if (working.current) return;
@@ -136,6 +247,17 @@ function MailboxSheet({ computer, close }: { computer: PairedComputerSummary; cl
               <Text selectable className="text-text-mid text-text14">
                 Mailbox tag: {mailbox.tag}
               </Text>
+              <MailboxButton
+                label={copiedCheckIn ? 'Bot check-in message copied' : 'Copy Bot check-in message'}
+                onPress={() => {
+                  Clipboard.setString(
+                    `In a dedicated Cloud session tagged ${mailbox.tag}, post the following as a Devin-authored message, replacing the example Bot ID and name with your own:\n` +
+                    'OTTERIN_MAILBOX_V1 {"action":"hello","botId":"bot-YOUR-ID","name":"Your name"}',
+                  );
+                  setCopiedCheckIn(true);
+                }}
+              />
+              <AccessRequests mailbox={mailbox} busy={busy} send={send} />
               <Text accessibilityRole="header" className="text-text-hi text-text16">
                 Pending starts
               </Text>
@@ -219,50 +341,59 @@ function MailboxSheet({ computer, close }: { computer: PairedComputerSummary; cl
               ))}
               {mailbox.phoneManagement ? (
                 <>
-                  <Text className="text-text-mid text-text14">
-                    Save a new grant or replace the grant with the same creator ID.
-                  </Text>
-                  {(
-                    [
-                      ['Bot ID', botId, setBotId],
-                      ['Devin creator user ID', userId, setUserId],
-                      ['Cloud session ID', cloudSessionId, setCloudSessionId],
-                      ['Expires in days', days, setDays],
-                    ] as const
-                  ).map(([label, value, update]) => (
-                    <TextInput
-                      key={label}
-                      accessibilityLabel={label}
-                      placeholder={label}
-                      placeholderTextColor={tokens.textLow.hex}
-                      className={inputClass}
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                      maxLength={128}
-                      value={value}
-                      onChangeText={update}
-                    />
-                  ))}
-                  <Text className="text-text-hi text-text14">Workspace</Text>
-                  {mailbox.workspaces.map((workspace) => (
-                    <MailboxButton
-                      key={workspace.id}
-                      label={`${workspace.name} · ${workspace.id.slice(-8)}`}
-                      selected={workspaceId === workspace.id}
-                      onPress={() => setWorkspaceId(workspace.id)}
-                    />
-                  ))}
                   <MailboxButton
-                    label="Read workspace status"
-                    selected={status}
-                    onPress={() => setStatus(!status)}
+                    label="Add manually"
+                    selected={addingManually}
+                    onPress={() => setAddingManually(!addingManually)}
                   />
-                  <MailboxButton
-                    label="Request starts (approval required)"
-                    selected={start}
-                    onPress={() => setStart(!start)}
-                  />
-                  <MailboxButton label="Save grant" disabled={busy} onPress={save} />
+                  {addingManually && (
+                    <>
+                      <Text className="text-text-mid text-text14">
+                        Save a new grant or replace the grant with the same creator ID.
+                      </Text>
+                      {(
+                        [
+                          ['Bot ID', botId, setBotId],
+                          ['Devin creator user ID', userId, setUserId],
+                          ['Cloud session ID', cloudSessionId, setCloudSessionId],
+                          ['Expires in days', days, setDays],
+                        ] as const
+                      ).map(([label, value, update]) => (
+                        <TextInput
+                          key={label}
+                          accessibilityLabel={label}
+                          placeholder={label}
+                          placeholderTextColor={tokens.textLow.hex}
+                          className={inputClass}
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                          maxLength={128}
+                          value={value}
+                          onChangeText={update}
+                        />
+                      ))}
+                      <Text className="text-text-hi text-text14">Workspace</Text>
+                      {mailbox.workspaces.map((workspace) => (
+                        <MailboxButton
+                          key={workspace.id}
+                          label={`${workspace.name} · ${workspace.id.slice(-8)}`}
+                          selected={workspaceId === workspace.id}
+                          onPress={() => setWorkspaceId(workspace.id)}
+                        />
+                      ))}
+                      <MailboxButton
+                        label="Read workspace status"
+                        selected={status}
+                        onPress={() => setStatus(!status)}
+                      />
+                      <MailboxButton
+                        label="Request starts (approval required)"
+                        selected={start}
+                        onPress={() => setStart(!start)}
+                      />
+                      <MailboxButton label="Save grant" disabled={busy} onPress={save} />
+                    </>
+                  )}
                 </>
               ) : (
                 <Text className="text-text-mid text-text14">

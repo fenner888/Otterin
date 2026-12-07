@@ -73,15 +73,15 @@ async function fixture(path = '/Users/tester/workspace') {
     }
     if (init?.method === 'POST') {
       replies.push((JSON.parse(String(init.body)) as { message: string }).message);
-      return Response.json({ org_id: ORG, session_id: SESSION });
+      return Response.json({ org_id: ORG, session_id: new URL(url).pathname.split('/').at(-2) });
     }
     const items = url.includes('/messages?') ? messages : sessions;
     return Response.json({ items, has_next_page: false });
   });
   const audit = jest.fn();
-  const mailbox = new BotMailbox(
+  const makeMailbox = (state = registry) => new BotMailbox(
     BRIDGE,
-    registry,
+    state,
     adapter,
     handles,
     () => canApprove,
@@ -89,6 +89,7 @@ async function fixture(path = '/Users/tester/workspace') {
     fetchCloud,
     () => now,
   );
+  const mailbox = makeMailbox();
   const credentials = { orgId: ORG, pat: PAT, phoneManagement: false };
   const grant = {
     botId: 'bot-test',
@@ -119,6 +120,10 @@ async function fixture(path = '/Users/tester/workspace') {
   }
   return {
     mailbox,
+    restart: async () => {
+      await mailbox.stop();
+      return makeMailbox(await PersistentDeviceRegistry.open(repository));
+    },
     registry,
     onWrite: (hook?: () => Promise<void>) => {
       beforeWrite = hook;
@@ -256,16 +261,104 @@ describe('shared Bot mailbox', () => {
     expect((await f.repository.loadOrCreate()).mailbox).toBeUndefined();
   });
 
-  it('does not poll without configuration or a live or recently retired route', async () => {
+  it('does not poll without configuration and scans only for hello without live or retired routes', async () => {
     const f = await fixture();
     await f.mailbox.poll();
+    expect(f.fetchCloud).not.toHaveBeenCalled();
     await f.mailbox.configure(f.credentials);
     f.fetchCloud.mockClear();
     await f.mailbox.poll();
     await f.mailbox.grant(f.grant);
     f.setTime(f.grant.expiresAt + 5 * 60_000);
     await f.mailbox.poll();
-    expect(f.fetchCloud).not.toHaveBeenCalled();
+    expect(f.fetchCloud).toHaveBeenCalledTimes(2);
+    expect(f.fetchCloud.mock.calls.every(([url]) => !url.includes('session_ids='))).toBe(true);
+  });
+
+  it('deduplicates authenticated hello messages, sanitizes display names, and grants only the chosen scope', async () => {
+    const f = await fixture();
+    await f.mailbox.configure(f.credentials);
+    f.setSessions(f.session({ title: 'Mailbox title' }));
+    const hello = (props: Record<string, unknown>, source = 'devin') => ({
+      ...f.message('hello', {}, source),
+      message: MARKER + JSON.stringify({ action: 'hello', ...props }),
+    });
+    f.setMessages(
+      hello({ botId: 'bot-other', name: 'Fake' }, 'user'),
+      hello({ botId: 'invalid' }),
+      hello({ botId: 'bot-other', name: 'x'.repeat(81) }),
+      hello({ botId: 'bot-other', extra: 'unexpected' }),
+      f.message(),
+      hello({ botId: 'bot-frankie', name: '  Fra\u202enkie  ' }),
+      { ...hello({ botId: 'bot-other' }), event_id: 'other-event' },
+    );
+    await f.mailbox.refresh();
+    const [request] = (await f.mailbox.publicView()).accessRequests;
+    expect(request).toEqual({ id: expect.any(String), name: 'Fra nkie', nameFromBot: true, expiresAt: NOW + 300_000 });
+    expect(f.replies).toEqual([MARKER + '{"result":"pending"}']);
+    expect(f.listSessions).not.toHaveBeenCalled();
+    expect(f.createSession).not.toHaveBeenCalled();
+    const restarted = await f.restart();
+    await restarted.poll();
+    expect((await restarted.publicView()).accessRequests).toEqual([request]);
+    const allow = {
+      action: 'allow_access', requestId: request!.id,
+      scope: { workspaceId: f.grant.workspaceId, durationDays: 1, status: true, start: false },
+    } as const;
+    await expect(restarted.phoneCommand(allow, 'phone')).rejects.toThrow();
+    await restarted.accessCommand(allow);
+    await expect(restarted.accessCommand(allow)).rejects.toThrow();
+    expect((await restarted.publicView()).grants).toEqual([{
+      botId: 'bot-frankie', userId: USER, cloudSessionId: SESSION, workspaceId: f.grant.workspaceId,
+      status: true, start: false, expiresAt: NOW + 86_400_000,
+    }]);
+    expect(f.replies).toEqual([MARKER + '{"result":"pending"}', MARKER + '{"result":"granted"}']);
+  });
+
+  it('supports multiple requests, Dismiss, and phone Allow all without accepting stale decisions', async () => {
+    const f = await fixture();
+    await f.mailbox.configure({ ...f.credentials, phoneManagement: true });
+    const sessionIds = ['devin-first', 'devin-second', 'devin-third', 'devin-fourth'];
+    f.setSessions(...sessionIds.map((session_id, i) =>
+      f.session({ session_id, user_id: `creator-${i}`, title: `Title ${i}` }),
+    ));
+    const original = f.fetchCloud.getMockImplementation()!;
+    f.fetchCloud.mockImplementation(async (url, init) => {
+      const index = sessionIds.findIndex((session) => url.includes(`/${session}/messages?`));
+      if (index < 0) return original(url, init);
+      return Response.json({
+        has_next_page: false,
+        items: [{
+          ...f.message(),
+          created_at: NOW,
+          message: MARKER + JSON.stringify({ action: 'hello', botId: `bot-${index}` }),
+        }],
+      });
+    });
+    const state = await f.mailbox.phoneCommand({ action: 'list' }, 'phone');
+    expect(state.accessRequests?.map(({ name, nameFromBot }) => [name, nameFromBot])).toEqual(
+      sessionIds.map((_, i) => [`Title ${i}`, false]),
+    );
+    const ids = state.accessRequests!.map(({ id }) => id);
+    await f.mailbox.phoneCommand({ action: 'dismiss_access', requestId: ids[0]! }, 'phone');
+    const allow = {
+      action: 'allow_all_access', requestIds: ids.slice(1, 3),
+      scope: { workspaceId: f.grant.workspaceId, durationDays: 1, status: true, start: false },
+    } as const;
+    await expect(f.mailbox.phoneCommand({ ...allow, requestIds: ids }, 'phone')).rejects.toThrow();
+    const result = await f.mailbox.phoneCommand({ ...allow, requestIds: [...allow.requestIds] }, 'phone');
+    expect(result.grants.map(({ botId }) => botId)).toEqual(['bot-1', 'bot-2']);
+    expect(result.accessRequests).toHaveLength(1);
+    const restarted = await f.restart();
+    await restarted.poll();
+    f.setTime(NOW + 300_000);
+    await restarted.poll();
+    expect((await restarted.publicView()).accessRequests).toEqual([]);
+    expect(f.replies).toEqual([
+      ...sessionIds.map(() => MARKER + '{"result":"pending"}'),
+      MARKER + '{"result":"refused","reason":"dismissed"}',
+      MARKER + '{"result":"granted"}', MARKER + '{"result":"granted"}',
+    ]);
   });
 
   it.each(['/Users/tester/workspace', 'C:\\Users\\tester\\workspace'])(
@@ -333,7 +426,8 @@ describe('shared Bot mailbox', () => {
       f.session({ session_id: 'devin-other' }),
     );
     await f.mailbox.poll();
-    expect(f.fetchCloud).toHaveBeenCalledTimes(1);
+    expect(f.fetchCloud).toHaveBeenCalledTimes(2);
+    expect(f.fetchCloud.mock.calls.some(([url]) => url.includes('/messages?'))).toBe(false);
     expect(f.listSessions).not.toHaveBeenCalled();
   });
 
