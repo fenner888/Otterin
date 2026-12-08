@@ -1,8 +1,9 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 export const COMPOSE_DRAFT_KEY = '@devinx/compose-draft';
+export const DEVIN_BOT_LINKS_KEY = '@devinx/devin-bot-links';
 
-const USER_SCOPED_EXACT_KEYS = new Set([COMPOSE_DRAFT_KEY, 'devinx-prefs']);
+const USER_SCOPED_EXACT_KEYS = new Set([COMPOSE_DRAFT_KEY, DEVIN_BOT_LINKS_KEY, 'devinx-prefs']);
 const USER_SCOPED_PREFIXES = ['@devinx/session-repository/', '@devinx/session-mode/'] as const;
 
 export function isUserScopedStorageKey(key: string): boolean {

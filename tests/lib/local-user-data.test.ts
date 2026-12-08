@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   COMPOSE_DRAFT_KEY,
+  DEVIN_BOT_LINKS_KEY,
   isUserScopedStorageKey,
   purgeUserScopedStorage,
 } from '../../src/lib/localUserData';
@@ -26,9 +27,10 @@ describe('local user data wipe', () => {
     expect(isUserScopedStorageKey('@another-app/value')).toBe(false);
   });
 
-  it('removes drafts, preferences, and remembered session context only', async () => {
+  it('removes drafts, preferences, Bot links, and remembered session context only', async () => {
     storage.getAllKeys.mockResolvedValue([
       COMPOSE_DRAFT_KEY,
+      DEVIN_BOT_LINKS_KEY,
       'devinx-prefs',
       '@devinx/session-repository/session-1',
       '@devinx/session-mode/session-1',
@@ -40,6 +42,7 @@ describe('local user data wipe', () => {
 
     expect(storage.multiRemove).toHaveBeenCalledWith([
       COMPOSE_DRAFT_KEY,
+      DEVIN_BOT_LINKS_KEY,
       'devinx-prefs',
       '@devinx/session-repository/session-1',
       '@devinx/session-mode/session-1',

@@ -6,14 +6,20 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { useConnections } from '@auth/ConnectionContext';
 import { ComputerBridgeError, readBotWorkspaceStatus, requestBotWorkspaceStatus } from '@auth/computerBridge';
+import { BotDevinLink, BotDevinLinkEditor, type BotLinkTarget } from '@components/BotDevinLink';
 import { CloudSessionButton, CloudSessionHeader } from '@components/sessions/CloudSessionChrome';
 import { mailboxReadError } from '@lib/botMailboxPresentation';
+import { readDevinBotLinks, writeDevinBotLinks, type DevinBotLink, type DevinBotLinks } from '@lib/devinBotLinks';
 import { botMailboxQuery } from '@lib/useBotMailboxLabels';
 import type { MailboxMobileState, MailboxStatusFailure, MailboxStatusResult } from '../../../bridge/src/bot-mailbox-schema';
 
 type Grant = MailboxMobileState['grants'][number];
 type VerifiedStatus = Extract<MailboxStatusResult, { checkedAt: number }>;
 type GrantFailure = 'expired' | 'revoked' | 'out_of_scope' | 'denied' | 'authorization_failed';
+interface BotShortcuts {
+  links: DevinBotLinks;
+  edit: (target: BotLinkTarget) => void;
+}
 const mailboxPollIntervalMs = 10_000;
 const mailboxRateLimitBackoffMs = 60_000;
 
@@ -38,12 +44,13 @@ const statusFailure: Record<MailboxStatusFailure | 'authorization_failed', strin
   authorization_failed: "Mailbox unavailable or not permitted — update Connector or check this iPhone's permissions on the Mac.",
 };
 
-function BotGrantCard({ bridgeId, grant, inactive, refreshing, onRejection }: {
+function BotGrantCard({ bridgeId, grant, inactive, refreshing, onRejection, shortcuts }: {
   bridgeId: string;
   grant: Grant;
   inactive?: GrantFailure;
   refreshing: boolean;
   onRejection: (grant: Grant, reason: GrantFailure) => void;
+  shortcuts?: BotShortcuts;
 }) {
   const [open, setOpen] = useState(false);
   const [advanced, setAdvanced] = useState(false);
@@ -146,6 +153,14 @@ function BotGrantCard({ bridgeId, grant, inactive, refreshing, onRejection }: {
               Last verified: {lastVerified.status === 'active' ? 'Active' : 'Idle'} · {new Date(lastVerified.checkedAt).toLocaleString()}
             </Text>
           )}
+          {shortcuts && (
+            <BotDevinLink
+              botId={grant.botId}
+              name={grant.name}
+              link={shortcuts.links[grant.botId]}
+              onEdit={() => shortcuts.edit({ botId: grant.botId, name: grant.name })}
+            />
+          )}
           <CloudSessionButton label={advanced ? 'Hide Bot details' : 'Advanced Bot details'} onPress={() => setAdvanced(!advanced)} />
           {advanced && <Text selectable className="text-text-mid text-text12">{grant.botId} · {grant.cloudSessionId}</Text>}
         </>
@@ -154,10 +169,11 @@ function BotGrantCard({ bridgeId, grant, inactive, refreshing, onRejection }: {
   );
 }
 
-function MailboxJourney({ mailbox, bridgeId, refreshing }: {
+function MailboxJourney({ mailbox, bridgeId, refreshing, shortcuts }: {
   mailbox?: MailboxMobileState;
   bridgeId: string;
   refreshing: boolean;
+  shortcuts?: BotShortcuts;
 }) {
   const queryClient = useQueryClient();
   const [rejections, setRejections] = useState<Record<string, { grant: Grant; reason: GrantFailure; readVersion: number }>>({});
@@ -254,6 +270,7 @@ function MailboxJourney({ mailbox, bridgeId, refreshing }: {
           inactive={inactive}
           refreshing={refreshing}
           onRejection={onRejection}
+          shortcuts={shortcuts}
         />
       ))}
       {mailbox?.configured && pending.map((request) => (
@@ -313,6 +330,29 @@ export default function BotsScreen() {
   const queries = useQueries({
     queries: computers.map(({ bridgeId }) => botMailboxQuery(bridgeId)),
   });
+  const [links, setLinks] = useState<DevinBotLinks>();
+  const [linksUnavailable, setLinksUnavailable] = useState(false);
+  const [editing, setEditing] = useState<BotLinkTarget>();
+  useEffect(() => {
+    let active = true;
+    readDevinBotLinks().then((saved) => {
+      if (active) setLinks(saved);
+    }).catch(() => {
+      if (active) setLinksUnavailable(true);
+    });
+    return () => { active = false; };
+  }, []);
+  const shortcuts = links && { links, edit: setEditing };
+  async function saveLink(botId: string, link: DevinBotLink) {
+    const next = { ...await readDevinBotLinks(), [botId]: link };
+    await writeDevinBotLinks(next);
+    setLinks(next);
+    setEditing(undefined);
+  }
+  const mailboxes = queries.map(({ data, error }) =>
+    data?.kind === 'modern' && (!error || isMailboxRateLimited(error)) ? data.mailbox : undefined);
+  const shownBotIds = new Set(mailboxes.flatMap((mailbox) =>
+    mailbox?.configured ? mailbox.grants.map(({ botId }) => botId) : []));
   const refresh = useRef(() => {});
   refresh.current = () => { for (const query of queries) query.refetch(); };
 
@@ -338,6 +378,19 @@ export default function BotsScreen() {
             })} />
           </>
         )}
+        {shortcuts && (
+          <View className="gap-2">
+            <Text accessibilityRole="header" className="text-text-hi text-text16">Devin shortcuts</Text>
+            <Text className="text-text-mid text-text14">Open a Bot page without connecting to a computer.</Text>
+            {Object.entries(shortcuts.links).filter(([botId]) => !shownBotIds.has(botId)).map(([botId, link]) => (
+              <BotDevinLink key={botId} botId={botId} link={link} onEdit={() => setEditing({ botId })} />
+            ))}
+            <CloudSessionButton label="Add a Devin Bot link" onPress={() => setEditing({})} />
+          </View>
+        )}
+        {linksUnavailable && (
+          <Text accessibilityRole="alert" className="text-failed text-text14">Could not load saved Bot links. Reopen Bots to try again.</Text>
+        )}
         {computers.map(({ bridgeId, computerName }, index) => {
           const query = queries[index];
           if (!query) return null;
@@ -348,9 +401,10 @@ export default function BotsScreen() {
               {query.error && <Text accessibilityRole="alert" className="text-failed text-text14">{mailboxReadError(query.error)}</Text>}
               {query.data?.kind === 'modern' && (
                 <MailboxJourney
-                  mailbox={query.error && !isMailboxRateLimited(query.error) ? undefined : query.data.mailbox}
+                  mailbox={mailboxes[index]}
                   bridgeId={bridgeId}
                   refreshing={query.isFetching}
+                  shortcuts={shortcuts}
                 />
               )}
               <CloudSessionButton label={`Refresh ${computerName}`} disabled={query.isFetching} onPress={() => query.refetch()} />
@@ -358,6 +412,14 @@ export default function BotsScreen() {
           );
         })}
       </ScrollView>
+      {editing && (
+        <BotDevinLinkEditor
+          target={editing}
+          link={editing.botId ? links?.[editing.botId] : undefined}
+          onClose={() => setEditing(undefined)}
+          onSave={saveLink}
+        />
+      )}
     </SafeAreaView>
   );
 }
