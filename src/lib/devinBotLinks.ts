@@ -3,7 +3,7 @@ import { z } from 'zod';
 
 import { DEVIN_BOT_LINKS_KEY } from './localUserData';
 
-const botPage = /^https:\/\/app\.devin\.ai\/org\/[a-zA-Z0-9_-]{1,128}\/bots\/([a-zA-Z0-9_-]{1,124})$/;
+const botPage = /^https:\/\/app\.devin\.ai\/(?:org\/[a-zA-Z0-9_-]{1,128}\/)?bots\/([a-zA-Z0-9_-]{1,124})$/;
 const savedLinkSchema = z.object({ url: z.string(), name: z.string().max(160).optional() }).strict();
 
 export type DevinBotLink = z.infer<typeof savedLinkSchema>;

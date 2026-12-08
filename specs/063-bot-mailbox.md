@@ -17,7 +17,8 @@ shortcut. The mailbox does not supply a verified page URL: its hello contains
 a Bot ID and optional display name, not a link or the Bot's current chat
 session. Otterin does not infer a URL or Bot identity from a name.
 
-Only `https://app.devin.ai/org/<slug>/bots/<id>` is accepted, with no
+Only `https://app.devin.ai/org/<slug>/bots/<id>` and
+`https://app.devin.ai/bots/<id>` are accepted, with no
 credentials, port, query, or fragment. On a grant card, the URL's ID must
 match the grant's `bot-<id>`; without a grant, the pasted URL supplies the
 ID. The phone saves the shortcut by that ID, separately from Connector

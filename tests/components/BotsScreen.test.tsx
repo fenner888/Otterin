@@ -107,7 +107,7 @@ it('keeps a shortcut saved by a newer Bots screen when saving from an older scre
   }));
 });
 
-it('saves by the grant Bot ID without modifying the grant and opens while the Mac is offline', async () => {
+it.each([botUrl, 'https://app.devin.ai/bots/123'])('saves %s by the grant Bot ID and opens while the Mac is offline', async (url) => {
   mockConnections.mockReturnValue({ computers: [mac], isLoading: false });
   const approved = approvedMailbox();
   jest.mocked(readBotMailbox).mockResolvedValue(approved);
@@ -118,15 +118,15 @@ it('saves by the grant Bot ID without modifying the grant and opens while the Ma
     fireEvent.press(await screen.findByRole('button', { name: 'Save Frankie link' }));
     const input = screen.getByLabelText('Devin Bot URL');
     const save = () => fireEvent.press(screen.getByRole('button', { name: 'Save link' }));
-    fireEvent.changeText(input, 'https://app.devin.ai/org/test-team/bots/other');
+    fireEvent.changeText(input, url.replace(/123$/, 'other'));
     save();
     expect(screen.getByText(/belongs to a different Bot/)).toBeTruthy();
     expect(AsyncStorage.setItem).not.toHaveBeenCalled();
-    fireEvent.changeText(input, botUrl);
+    fireEvent.changeText(input, url);
     save();
     expect(await screen.findByRole('button', { name: 'Open Frankie in Devin' })).toBeTruthy();
     expect(AsyncStorage.setItem).toHaveBeenCalledWith(DEVIN_BOT_LINKS_KEY, JSON.stringify({
-      'bot-123': { url: botUrl, name: 'Frankie' },
+      'bot-123': { url, name: 'Frankie' },
     }));
     expect(screen.getByText(/^Approved/)).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Check workspace status' })).toBeEnabled();
@@ -137,7 +137,7 @@ it('saves by the grant Bot ID without modifying the grant and opens while the Ma
     expect(await offline.findByText(/Could not reach Connector/)).toBeTruthy();
     const reads = jest.mocked(readBotMailbox).mock.calls.length;
     fireEvent.press(await offline.findByRole('button', { name: 'Open Frankie in Devin' }));
-    expect(open).toHaveBeenCalledWith(botUrl);
+    expect(open).toHaveBeenCalledWith(url);
     expect(readBotMailbox).toHaveBeenCalledTimes(reads);
     expect(requestBotMailbox).not.toHaveBeenCalled();
     expect(requestBotWorkspaceStatus).not.toHaveBeenCalled();
