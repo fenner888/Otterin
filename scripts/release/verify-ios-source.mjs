@@ -24,8 +24,22 @@ if (
 ) {
   throw new Error('Native pairing scanner is missing.');
 }
-if (!read('src/lib/connections.ts').includes("label: 'Local'"))
-  throw new Error('Local mode label is missing.');
+const localSessions = read('src/app/(main)/sessions.tsx');
+const cloudSessions = read('src/app/cloud/index.tsx');
+const localLabel = /<Text\b[^>]*>\s*Local\s*<\/Text>/;
+if (!localLabel.test(localSessions)) {
+  throw new Error('Local mode label is missing from the Local sessions screen.');
+}
+if (
+  !Array.from(
+    cloudSessions.matchAll(/<Pressable\b[\s\S]*?<\/Pressable>/g),
+    ([button]) => button,
+  ).some(
+    (button) => button.includes("router.dismissTo('/(main)/sessions')") && localLabel.test(button),
+  )
+) {
+  throw new Error('Local mode switch is missing from the Cloud sessions screen.');
+}
 process.stdout.write(
   `${JSON.stringify(
     {
