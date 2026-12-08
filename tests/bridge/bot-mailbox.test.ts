@@ -603,12 +603,18 @@ describe('shared Bot mailbox', () => {
   });
 
   it.each([
-    ['complete', undefined, 'idle'],
-    ['repeating cursor', 'more', 'failed'],
-  ] as const)('only reports idle when the listing is complete: %s', async (_label, nextCursor, status) => {
-    const f = await fixture();
+    ['complete', undefined, undefined, false, 'idle'],
+    ['closed session', undefined, { active: false, updatedAt: 0 }, true, 'idle'],
+    ['unknown activity', undefined, undefined, true, 'failed'],
+    ['repeating cursor', 'more', undefined, false, 'failed'],
+  ] as const)('only reports idle when the listing is complete: %s', async (_label, nextCursor, activity, hasSession, status) => {
+    const path = '/Users/tester/workspace';
+    const f = await fixture(path);
     await f.enable();
-    f.listSessions.mockResolvedValue({ sessions: [], nextCursor });
+    f.listSessions.mockResolvedValue({
+      sessions: hasSession ? [{ sessionId: 'private-local-session', cwd: path, activity }] : [],
+      nextCursor,
+    });
     const { grants } = await f.mailbox.mobileView('phone');
     const dispatch = await f.mailbox.requestStatus(grants[0]!.grantId, 'phone');
     if (dispatch.status !== 'waiting') throw new Error('Expected a nonce');

@@ -1283,7 +1283,7 @@ describe('Devin session store activity timeline', () => {
       await store.start();
       try {
         // A dead lock short-circuits before SQLite opens.
-        await expect(store.getSessionLiveness(sessionId)).resolves.toBeNull();
+        await expect(store.getSessionLiveness(sessionId)).resolves.toEqual({ active: false, updatedAt: 0 });
       } finally {
         await store.stop();
       }
@@ -1320,7 +1320,7 @@ describe('Devin session store activity timeline', () => {
       const store = new DevinSessionStore({ databasePath });
       await store.start();
       try {
-        await expect(store.getSessionLiveness(sessionId)).resolves.toBeNull();
+        await expect(store.getSessionLiveness(sessionId)).resolves.toEqual({ active: false, updatedAt: 0 });
       } finally {
         await store.stop();
       }
@@ -1343,8 +1343,19 @@ describe('Devin session store activity timeline', () => {
       await store.start();
       opens = 0;
       try {
-        await expect(store.getSessionLiveness(sessionId)).resolves.toBeNull();
+        await expect(store.getSessionLiveness(sessionId)).resolves.toEqual({ active: false, updatedAt: 0 });
         expect(opens).toBe(0);
+      } finally {
+        await store.stop();
+      }
+    });
+
+    it('does not treat an unrecognized lock owner as inactive', async () => {
+      const databasePath = await fixtureWithTip({ message_id: 'u1', role: 'user', content: 'Work.' });
+      const store = new DevinSessionStore({ databasePath, lockDirectory: await lockFile('unknown') });
+      await store.start();
+      try {
+        await expect(store.getSessionLiveness(sessionId)).resolves.toBeNull();
       } finally {
         await store.stop();
       }
