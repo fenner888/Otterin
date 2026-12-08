@@ -4,6 +4,7 @@ import {
   AcpAutoApproveUnavailableError,
   AcpBusyError,
   AcpNotRunningError,
+  AcpOperationError,
   type AcpLoadedSession,
   type AcpElicitationResponse,
   type AcpPendingElicitation,
@@ -15,6 +16,7 @@ import { MailboxAccessSameCreatorError, MailboxAccessUnavailableError, type BotM
 import type { DevinCreateOptions } from '../../bridge/src/devin-session-store';
 import { FixedWindowRateLimiter } from '../../bridge/src/rate-limit';
 import { InMemoryReplayGuard } from '../../bridge/src/replay';
+import { RecoverableSessionDiscoveryAdapter } from '../../bridge/src/runner';
 import { BridgeService, type SessionDiscoveryAdapter } from '../../bridge/src/service';
 import { signingPayload, type DeviceStore } from '../../bridge/src/security';
 import { SessionHandleRegistry } from '../../bridge/src/session-handles';
@@ -524,6 +526,46 @@ describe('authenticated Desktop Bridge service', () => {
       body: { accepted: true, sessionId: expect.stringMatching(/^local_[A-Za-z0-9_-]{43}$/) },
     });
     expect(JSON.stringify(result)).not.toContain('raw-private-continuation-id');
+  });
+
+  it('reads a locked Windows session and reports the lock without continuing it', async () => {
+    const windowsSessions = new RecoverableSessionDiscoveryAdapter(false);
+    windowsSessions.replace(adapter);
+    windowsSessions.setHistory({
+      start: async () => {},
+      stop: async () => {},
+      isSessionLoadSupported: () => true,
+      loadSession: async () => adapter.loaded,
+    });
+    const createContinuation = jest.fn(async () => 'raw-private-continuation-id');
+    Object.assign(adapter, { createContinuation });
+    adapter.loadFailure = new AcpOperationError('session_in_use', 'session load', -32015);
+    const bridge = service({ platform: 'windows', sessions: windowsSessions });
+    const permissions: BridgePermission[] = [
+      'session:metadata:read',
+      'session:content:read',
+      'session:prompt:send',
+    ];
+    const listed = await bridge.handle(envelope('session.list', {}, permissions), context());
+    const handle = (listed.body as { sessions: Array<{ id: string }> }).sessions[0]?.id ?? '';
+
+    await expect(
+      bridge.handle(envelope('session.load', { sessionId: handle }, permissions), context()),
+    ).resolves.toMatchObject({ status: 200 });
+    expect(adapter.loadCalls).toBe(0);
+    const body = { sessionId: handle, text: 'Continue.' };
+    await expect(
+      bridge.handle(envelope('session.prompt', body, permissions), context()),
+    ).resolves.toEqual({ status: 409, body: { error: 'session_in_use' } });
+    expect(adapter.loadCalls).toBe(1);
+    expect(adapter.prompts).toEqual([]);
+    expect(createContinuation).not.toHaveBeenCalled();
+
+    adapter.loadFailure = null;
+    await expect(
+      bridge.handle(envelope('session.prompt', body, permissions), context()),
+    ).resolves.toEqual({ status: 200, body: { accepted: true } });
+    expect(adapter.prompts).toEqual([{ sessionId: adapter.loaded.sessionId, text: body.text }]);
   });
 
   it('returns a minimized conflict when ACP is finishing the previous prompt', async () => {

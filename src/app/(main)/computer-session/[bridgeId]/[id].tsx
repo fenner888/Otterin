@@ -129,6 +129,9 @@ export function promptErrorMessage(error: unknown, computerName?: string): strin
   if (error.code === 'busy') {
     return 'Devin is finishing the previous turn. Try again in a moment.';
   }
+  if (error.code === 'session_in_use') {
+    return 'This session is open in another Devin client. Close it there, then try sending again.';
+  }
   if (error.code === 'authorization_failed') {
     return 'This iPhone is no longer authorized. Re-pair this local device in Settings.';
   }

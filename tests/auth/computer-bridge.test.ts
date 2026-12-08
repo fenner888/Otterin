@@ -368,6 +368,18 @@ describe('authenticated mobile Computer Bridge client', () => {
     );
   });
 
+  it('reports a session lock without retrying the prompt', async () => {
+    mockPostPinnedBridgeJson.mockResolvedValueOnce({
+      status: 409,
+      body: { error: 'session_in_use' },
+    });
+
+    await expect(
+      promptComputerSession(BRIDGE_ID, `local_${'P'.repeat(43)}`, 'Continue.'),
+    ).rejects.toMatchObject({ code: 'session_in_use' });
+    expect(mockPostPinnedBridgeJson).toHaveBeenCalledTimes(1);
+  });
+
   it('sends an explicitly disabled auto-approve value and maps policy rejection', async () => {
     const sessionId = `local_${'P'.repeat(43)}`;
     mockPostPinnedBridgeJson.mockResolvedValueOnce({ status: 200, body: { accepted: true } });

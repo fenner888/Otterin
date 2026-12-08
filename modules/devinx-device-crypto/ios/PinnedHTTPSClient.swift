@@ -10,7 +10,7 @@ private let allowedPaths = Set([
   "/v1/pair/status",
   "/v1/request",
 ])
-private let allowedStatuses = Set([200, 202, 400, 404, 429, 503])
+private let allowedStatuses = Set([200, 202, 400, 404, 409, 429, 503])
 
 struct PinnedHTTPSRequest {
   let url: URL
