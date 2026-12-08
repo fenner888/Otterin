@@ -62,6 +62,16 @@ beforeEach(async () => {
 
 const botUrl = 'https://app.devin.ai/org/test-team/bots/123';
 
+it('directs users back to Bot mailbox when saved shortcuts cannot load', async () => {
+  mockConnections.mockReturnValue({ computers: [], isLoading: false });
+  jest.mocked(AsyncStorage.getItem).mockRejectedValueOnce(new Error('Storage unavailable'));
+  const screen = screenForBots();
+
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'Could not load saved Bot links. Reopen Bot mailbox to try again.',
+  );
+});
+
 it('shows an existing saved shortcut without pairing or requesting workspace access', async () => {
   mockConnections.mockReturnValue({ computers: [], isLoading: false });
   const saved = JSON.stringify({ 'bot-123': { url: botUrl, name: 'Frankie' } });

@@ -389,7 +389,7 @@ export default function BotsScreen() {
           </View>
         )}
         {linksUnavailable && (
-          <Text accessibilityRole="alert" className="text-failed text-text14">Could not load saved Bot links. Reopen Bots to try again.</Text>
+          <Text accessibilityRole="alert" className="text-failed text-text14">Could not load saved Bot links. Reopen Bot mailbox to try again.</Text>
         )}
         {computers.map(({ bridgeId, computerName }, index) => {
           const query = queries[index];
