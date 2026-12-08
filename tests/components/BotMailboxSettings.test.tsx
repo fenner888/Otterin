@@ -69,7 +69,7 @@ it.each([
   ['unavailable', /Could not reach Connector/],
   ['permission_denied', /Start sessions is not allowed/],
   ['authorization_failed', /unavailable or not permitted/],
-  ['unsupported_method', /Update Connector/],
+  ['unsupported_method', 'Update Connector on the computer, then try again in Settings → Bot mailbox.'],
 ] as const)('reports %s without saying Off', async (code, label) => {
   jest.mocked(readBotMailbox).mockRejectedValueOnce(new ComputerBridgeError('failed', code));
   const screen = render(<BotMailboxSettings computers={[computer('bridge-a', 'First Mac')]} />);

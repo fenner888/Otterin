@@ -728,6 +728,20 @@ describe('authenticated mobile Computer Bridge client', () => {
     });
   });
 
+  it('directs users to Settings → Bot mailbox after updating a legacy Connector', async () => {
+    mockPostPinnedBridgeJson
+      .mockResolvedValueOnce({ status: 400, body: { error: 'invalid_request' } })
+      .mockResolvedValueOnce({
+        status: 200,
+        body: { configured: true, phoneManagement: true, tag: 'mailbox', grants: [], workspaces: [], pending: [] },
+      });
+
+    await expect(readBotMailbox(BRIDGE_ID)).rejects.toMatchObject({
+      code: 'unsupported_method',
+      message: 'Update Connector on the computer, then try again in Settings → Bot mailbox.',
+    });
+  });
+
   it('fails closed on malformed response fields, duplicate sessions, or transport errors', async () => {
     mockPostPinnedBridgeJson.mockResolvedValueOnce({
       status: 200,
