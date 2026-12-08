@@ -1723,6 +1723,7 @@ export class AcpSessionClient {
       throw new AcpBusyError();
     }
     this.creatingContinuation = true;
+    let createdSessionId: string | undefined;
     try {
       const created = await this.request(
         'session/new',
@@ -1730,12 +1731,13 @@ export class AcpSessionClient {
         newSessionResultSchema,
         'session creation',
       );
+      createdSessionId = created.sessionId;
+      this.loadedSessions.add(createdSessionId);
       this.registerSessionModes(created.sessionId, created.modes);
       if (this.listedSessions.size >= MAX_CACHED_SESSIONS) {
         throw new Error('ACP listed session cache capacity reached');
       }
       this.listedSessions.set(created.sessionId, { cwd });
-      this.loadedSessions.add(created.sessionId);
       this.cacheLastLoadedMessages(created.sessionId, []);
       const selector = parseAcpModelSelector(created.configOptions);
       if (selector) {
@@ -1760,6 +1762,13 @@ export class AcpSessionClient {
         { type: 'text', text },
       ]);
       return created.sessionId;
+    } catch (error) {
+      if (createdSessionId !== undefined) {
+        await this.releaseSessionOwnership(createdSessionId).catch(() =>
+          this.stop().catch(() => {}),
+        );
+      }
+      throw error;
     } finally {
       this.creatingContinuation = false;
     }

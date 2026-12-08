@@ -967,6 +967,46 @@ if (request.method === 'initialize') {
     }
   });
 
+  it('releases an unused continuation when ACP does not offer bypass mode', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'devinx-acp-continuation-'));
+    temporaryDirectories.push(directory);
+    const logPath = join(directory, 'events.log');
+    const executablePath = fakeCli(`
+require('node:fs').appendFileSync(
+  ${JSON.stringify(logPath)},
+  request.method + ':' + (request.params?.sessionId ?? '') + '\\n',
+);
+let result = {};
+if (request.method === 'initialize') {
+  result = {
+    protocolVersion: 1,
+    agentCapabilities: { promptCapabilities: { embeddedContext: true }, sessionCapabilities: { close: {} } },
+  };
+} else if (request.method === 'session/new') {
+  result = {
+    sessionId: 'unused-continuation',
+    modes: { currentModeId: 'ask', availableModes: [{ id: 'ask', name: 'Ask' }] },
+  };
+}
+process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\\n');
+`);
+    const client = new AcpSessionClient({ executablePath, requestTimeoutMs: 1_000 });
+
+    try {
+      await client.start();
+      await expect(
+        client.createContinuation('/tmp/project', '# Prior history', 'Continue.', undefined, true),
+      ).rejects.toBeInstanceOf(AcpAutoApproveUnavailableError);
+      expect(readFileSync(logPath, 'utf8').trim().split('\n')).toEqual([
+        'initialize:',
+        'session/new:',
+        'session/close:unused-continuation',
+      ]);
+    } finally {
+      await client.stop();
+    }
+  });
+
   it('creates a local session, applies an offered model, then starts the prompt', async () => {
     const executablePath = fakeCli(`
 if (request.method === 'initialize') {
