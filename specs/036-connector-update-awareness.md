@@ -35,17 +35,30 @@ until the desktop user chooses **Install update**.
   matching `connector-vMAJOR.MINOR.PATCH` and the corresponding official
   `github.com/fenner888/Otterin/releases/tag/` URL are accepted.
 - Network, decoding, or validation failure is non-fatal and does not affect pairing or sessions.
-- For a newer version, **Install update** downloads the exact Apple Silicon DMG
+- For a newer version, preflight the bundle and parent folder before offering **Install update**.
+  When the shared **/Applications** copy cannot be replaced, offer **Install for my account** if
+  **~/Applications** is writable or can be created by the current user. If neither target is
+  usable, offer **Open release page** instead.
+- Both install actions use the exact Apple Silicon DMG
   and its SHA-256 sidecar. Only HTTPS from GitHub and its explicitly allowed
   release-asset hosts is accepted. The updater checks the digest, mounts
   read-only, and verifies strict code signing, the existing app's bundle
   identifier and Developer ID team, Gatekeeper acceptance, and the exact
   expected bundle version.
-- The updater stages a verified replacement on the same filesystem, detaches
-  the DMG, and waits for Connector to quit before atomically exchanging the
-  bundles and reopening Connector. If the relaunch command fails, it attempts
-  to restore the prior bundle. Installation requires a writable install
-  location and never requests elevation. Failures offer **Open release page**.
+- The updater stages beside the destination, detaches the DMG, and waits for Connector to quit
+  before atomically placing or exchanging bundles and reopening the destination. It never
+  requests elevation. A personal install leaves the shared copy untouched; it reuses an existing
+  verified personal bundle at the requested version or newer, replaces an older verified one,
+  and refuses an unrecognized bundle. If relaunch fails, it attempts to undo the change. A next
+  launch cleans up abandoned staging without removing a live transaction or the retained backup
+  from a failed rollback. Failures offer **Open release page**.
+- The personal app keeps the same per-user data and pairing. If launch at login was enabled, move
+  the current user's registration from the shared copy to the personal copy on relaunch.
+- Before starting the local bridge, route a shared-app launch to a verified personal copy at the
+  same or a newer version. A mounted-DMG launch opens a verified installed copy or asks the user
+  to install the app. Open targets by bundle path, not by bundle identifier. Only one coordinated
+  launch per user may start the bridge; a preferred launch asks older copies to quit and waits
+  before starting. Do not modify another user's registration or running copy.
 
 ## Windows Store updates
 

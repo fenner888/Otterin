@@ -6,6 +6,8 @@ struct ConnectorUpdaterHarness {
     static func main() async throws {
         try await checkRateLimitRetry()
         checkInstallDiagnostics()
+        try checkInstallLocations()
+        checkLaunchPolicy()
         let tag = "connector-v0.1.19"
         let name = "Otterin-Connector-0.1.19-macos-arm64.dmg"
         let url = URL(string: "https://github.com/fenner888/Otterin/releases/tag/\(tag)")!
@@ -52,6 +54,121 @@ struct ConnectorUpdaterHarness {
         try Data("tampered".utf8).write(to: image)
         precondition((try? ConnectorUpdater.verifyChecksum(of: image, sidecar: sidecar)) == nil)
         print("PASS release selection, redirect policy, version comparison and SHA-256")
+    }
+
+    static func checkInstallLocations() throws {
+        let files = FileManager.default
+        let root = try ConnectorUpdater.privateDirectory(in: files.temporaryDirectory.resolvingSymlinksInPath())
+        defer { try? files.removeItem(at: root) }
+        let shared = root.appendingPathComponent("shared")
+        let home = root.appendingPathComponent("home")
+        let account = home.appendingPathComponent("Applications")
+        let source = shared.appendingPathComponent("Otterin Connector.app")
+        let personal = account.appendingPathComponent("Otterin Connector.app")
+        try files.createDirectory(at: source, withIntermediateDirectories: true)
+        try files.createDirectory(at: home, withIntermediateDirectories: false)
+        func location() -> ConnectorUpdater.InstallLocation {
+            ConnectorUpdater.preflight(source: source, sharedDirectory: shared, accountDirectory: account)
+        }
+        precondition(location() == .inPlace)
+        if geteuid() != 0 {
+            try checkSharedDeleteACL(source: source, shared: shared, account: account)
+            precondition(chmod(shared.path, 0o555) == 0)
+            defer { precondition(chmod(shared.path, 0o755) == 0) }
+            precondition(location() == .personal)
+            precondition(!files.fileExists(atPath: account.path))
+            try files.createSymbolicLink(at: account, withDestinationURL: shared)
+            precondition(location() == .unavailable)
+            try files.removeItem(at: account)
+            precondition(chmod(shared.path, 0o755) == 0)
+            precondition(chmod(source.path, 0o555) == 0)
+            defer { precondition(chmod(source.path, 0o755) == 0) }
+            precondition(location() == .personal)
+        }
+
+        let copies: [(String?, Bool, ConnectorUpdater.PersonalCopy)] = [
+            (nil, false, .absent), ("0.1.21", true, .replace),
+            ("0.1.22", true, .reuse), ("0.1.23", true, .reuse),
+        ]
+        for (version, exists, expected) in copies {
+            let decision = try ConnectorUpdater.personalCopy(existingVersion: version, entryExists: exists, releaseVersion: "0.1.22")
+            precondition(decision == expected)
+        }
+        precondition((try? ConnectorUpdater.personalCopy(existingVersion: nil, entryExists: true, releaseVersion: "0.1.22")) == nil)
+        precondition(!ConnectorUpdater.canRegisterPersonalLoginItem(from: source, target: personal))
+        precondition(ConnectorUpdater.canRegisterPersonalLoginItem(from: personal, target: personal))
+
+        try checkInterruptedInstallCleanup()
+        print("PASS install preflight, personal copy policy, interruption cleanup and login-item target")
+    }
+
+    static func checkSharedDeleteACL(source: URL, shared: URL, account: URL) throws {
+        func setACL(_ arguments: [String]) throws {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/chmod")
+            process.arguments = arguments + [source.path]
+            try process.run()
+            process.waitUntilExit()
+            precondition(process.terminationStatus == 0)
+        }
+
+        try setACL(["+a", "user:\(NSUserName()) deny delete"])
+        defer { try? setACL(["-N"]) }
+        precondition(access(shared.path, W_OK | X_OK) == 0 && access(source.path, W_OK | X_OK) == 0)
+        precondition(ConnectorUpdater.preflight(source: source, sharedDirectory: shared, accountDirectory: account) == .personal)
+    }
+
+    static func checkInterruptedInstallCleanup() throws {
+        let files = FileManager.default
+        let alias = URL(fileURLWithPath: "/var/tmp", isDirectory: true)
+        let physical = URL(fileURLWithPath: "/private/var/tmp", isDirectory: true)
+        let root = try ConnectorUpdater.privateDirectory(in: alias.resolvingSymlinksInPath())
+        defer { try? files.removeItem(at: root) }
+        let transaction = try ConnectorUpdater.createTransaction(in: root)
+        let stageName = transaction.directory.lastPathComponent
+        for temp in [alias, physical] {
+            let stage = temp.appendingPathComponent(root.lastPathComponent).appendingPathComponent(stageName)
+            precondition(files.fileExists(atPath: stage.path), "Both macOS temporary path spellings must reach the stage")
+        }
+        let other = root.appendingPathComponent(".otterin-update-stage-" + UUID().uuidString)
+        try files.createSymbolicLink(at: other, withDestinationURL: transaction.directory)
+        do {
+            let helper = Process()
+            helper.executableURL = URL(fileURLWithPath: "/bin/sleep")
+            helper.arguments = ["30"]
+            helper.standardInput = transaction.lock
+            try helper.run()
+            defer {
+                helper.terminate()
+                helper.waitUntilExit()
+            }
+            try transaction.lock.close()
+            precondition(!ConnectorUpdater.cleanInterruptedInstalls(in: root), "Cleanup removed a live transaction")
+        }
+        precondition(ConnectorUpdater.cleanInterruptedInstalls(in: root), "Cleanup did not remove an unlocked transaction")
+        precondition(!files.fileExists(atPath: transaction.directory.path))
+        let symlinkDestination = try files.destinationOfSymbolicLink(atPath: other.path)
+        precondition(symlinkDestination == transaction.directory.path)
+    }
+
+    static func checkLaunchPolicy() {
+        precondition(ConnectorUpdater.isCurrentUserProcess(getpid()))
+        precondition(!ConnectorUpdater.isCurrentUserProcess(Int32.max))
+        let installer = URL(fileURLWithPath: "/Volumes/Connector/Otterin Connector.app")
+        let externalInstall = URL(fileURLWithPath: "/Volumes/Work SSD/Applications/Otterin Connector.app")
+        precondition(ConnectorUpdater.isVolumeLaunch(installer, isReadOnlyVolume: { $0 == installer }))
+        precondition(!ConnectorUpdater.isVolumeLaunch(externalInstall, isReadOnlyVolume: { $0 == installer }))
+        precondition(ConnectorUpdater.isVolumeLaunch(URL(fileURLWithPath:
+            "/private/var/folders/test/AppTranslocation/\(UUID().uuidString)/d/Otterin Connector.app")))
+        precondition(!ConnectorUpdater.isVolumeLaunch(URL(fileURLWithPath: "/Applications/Otterin Connector.app")))
+        precondition(ConnectorUpdater.shouldOpenPersonalCopy("0.1.22", insteadOf: "0.1.21"))
+        precondition(ConnectorUpdater.shouldOpenPersonalCopy("0.1.22", insteadOf: "0.1.22"))
+        precondition(ConnectorUpdater.shouldOpenPersonalCopy("0.1.22", insteadOf: nil))
+        precondition(!ConnectorUpdater.shouldOpenPersonalCopy(nil, insteadOf: "0.1.21"))
+        precondition(!ConnectorUpdater.shouldOpenPersonalCopy("0.1.21", insteadOf: "0.1.22"))
+        precondition(!ConnectorUpdater.shouldOpenPersonalCopy("invalid", insteadOf: nil))
+        precondition(!ConnectorUpdater.prefersLaunch("0.1.22", personal: false, over: "0.1.22", currentPersonal: true))
+        print("PASS same-user launch, volume routing and personal-copy priority")
     }
 
     static func checkInstallDiagnostics() {
