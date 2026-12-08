@@ -31,6 +31,7 @@ describe('NavMenu', () => {
     for (const removedItem of [
       'Analytics',
       'Automations',
+      'Bots',
       'Knowledge',
       'Repositories',
       'Security Work',

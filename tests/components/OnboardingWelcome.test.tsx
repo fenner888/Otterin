@@ -2,8 +2,9 @@ import type { ReactNode } from 'react';
 import { Image, View } from 'react-native';
 import { act, fireEvent, render } from '@testing-library/react-native';
 
+const mockPush = jest.fn();
 jest.mock('expo-router', () => ({
-  useRouter: () => ({ push: jest.fn() }),
+  useRouter: () => ({ push: mockPush }),
 }));
 jest.mock('@theme/index', () => ({
   useTheme: () => ({ name: 'dark' }),
@@ -32,6 +33,15 @@ describe('Welcome screen', () => {
     expect(logo?.props.accessible).toBe(false);
     expect(branding?.props.accessibilityElementsHidden).toBe(true);
     expect(screen.queryByLabelText('Cloud access')).toBeNull();
+    expect(screen.queryByText('Bots')).toBeNull();
+  });
+
+  it('opens Settings from the welcome screen before pairing', () => {
+    const screen = render(<WelcomeScreen />);
+
+    fireEvent.press(screen.getByRole('button', { name: 'Settings' }));
+
+    expect(mockPush).toHaveBeenCalledWith('/(main)/settings');
   });
 
   it('lets an opted-in user retry Cloud sign-out without pairing a computer', async () => {

@@ -1,5 +1,6 @@
 import { type PropsWithChildren, useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, Clipboard, Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { useRouter } from 'expo-router';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 
 import { ComputerBridgeError, readBotMailbox, requestBotMailbox } from '@auth/computerBridge';
@@ -184,10 +185,15 @@ function MailboxButton({
 }
 
 export function BotMailboxSettings({ computers }: { computers: PairedComputerSummary[] }) {
+  const router = useRouter();
   const [computer, setComputer] = useState<PairedComputerSummary>();
   return (
     <View className="border-t border-border-subtle px-4 py-3 gap-2">
-      <Text className="text-text-hi text-text14">Bot mailbox</Text>
+      <Text accessibilityRole="header" className="text-text-hi text-text14">Bot mailbox</Text>
+      <MailboxButton
+        label="Saved shortcuts and workspace status"
+        onPress={() => router.push('/(main)/bots')}
+      />
       {computers.map((item) => (
         <MailboxButton
           key={item.bridgeId}

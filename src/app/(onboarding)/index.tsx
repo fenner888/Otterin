@@ -78,10 +78,10 @@ export default function WelcomeScreen() {
 
           <Pressable
             className="min-h-11 items-center justify-center"
-            onPress={() => router.push('/(main)/bots')}
+            onPress={() => router.push('/(main)/settings')}
             accessibilityRole="button"
           >
-            <Text className="text-brand-text text-text14">Bots</Text>
+            <Text className="text-brand-text text-text14">Settings</Text>
           </Pressable>
 
           <CloudAccessSettings signOutOnly />

@@ -36,7 +36,6 @@ export function NavMenu({
   const primary: NavItem[] = [
     { icon: 'add', label: 'New session', route: '/(main)' },
     { icon: 'chatbubbles-outline', label: 'Sessions', route: '/(main)/sessions' },
-    { icon: 'people-outline', label: 'Bots', route: '/(main)/bots' },
     { icon: 'desktop-outline', label: 'Your computer', route: '/(main)/computer' },
   ];
 

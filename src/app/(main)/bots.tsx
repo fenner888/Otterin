@@ -366,13 +366,13 @@ export default function BotsScreen() {
 
   return (
     <SafeAreaView className="flex-1 bg-surface0" edges={['top']}>
-      <CloudSessionHeader title="Bots" fallback={computers.length ? '/(main)' : '/(onboarding)'} />
+      <CloudSessionHeader title="Bot mailbox" fallback="/(main)/settings" />
       <ScrollView className="px-5" contentContainerClassName="gap-4 pb-10">
         {isLoading && <Text className="text-text-mid text-text14">Loading paired computers…</Text>}
         {connectionError && <Text accessibilityRole="alert" className="text-failed text-text14">{connectionError}</Text>}
         {!isLoading && !connectionError && !computers.length && (
           <>
-            <Text className="text-text-mid text-text14">First, pair this iPhone with a computer running Connector.</Text>
+            <Text className="text-text-mid text-text14">To check workspace status, first pair this iPhone with a computer running Connector.</Text>
             <CloudSessionButton label="Pair a computer" onPress={() => router.push({
               pathname: '/(onboarding)/computer', params: { returnTo: 'bots' },
             })} />
@@ -389,7 +389,7 @@ export default function BotsScreen() {
           </View>
         )}
         {linksUnavailable && (
-          <Text accessibilityRole="alert" className="text-failed text-text14">Could not load saved Bot links. Reopen Bots to try again.</Text>
+          <Text accessibilityRole="alert" className="text-failed text-text14">Could not load saved Bot links. Reopen Bot mailbox to try again.</Text>
         )}
         {computers.map(({ bridgeId, computerName }, index) => {
           const query = queries[index];

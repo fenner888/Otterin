@@ -1,12 +1,17 @@
 import React from 'react';
 import { fireEvent, render } from '@testing-library/react-native';
+import type { PairedComputerSummary } from '@auth/pairedComputers';
+
+const mockPush = jest.fn();
+const mockReplace = jest.fn();
+let mockComputers: PairedComputerSummary[];
 
 jest.mock('@expo/vector-icons', () => ({ Ionicons: () => null }));
 jest.mock('react-native-safe-area-context', () => ({
   SafeAreaView: ({ children }: { children: React.ReactNode }) => children,
 }));
 jest.mock('expo-router', () => ({
-  useRouter: () => ({ back: jest.fn(), push: jest.fn(), replace: jest.fn() }),
+  useRouter: () => ({ back: jest.fn(), canGoBack: () => false, push: mockPush, replace: mockReplace }),
 }));
 jest.mock('@theme/index', () => ({
   setThemePreference: jest.fn(),
@@ -24,8 +29,8 @@ jest.mock('@theme/index', () => ({
 }));
 jest.mock('@auth/ConnectionContext', () => ({
   useConnections: () => ({
-    computers: [],
-    hasComputerConnection: false,
+    computers: mockComputers,
+    hasComputerConnection: mockComputers.length > 0,
     connectionError: null,
     disconnectAll: jest.fn(),
   }),
@@ -42,6 +47,12 @@ import { confirmAction } from '@lib/confirm';
 import SettingsScreen from '../../src/app/(main)/settings';
 
 describe('Local-only Settings', () => {
+  beforeEach(() => {
+    mockComputers = [];
+    mockPush.mockClear();
+    mockReplace.mockClear();
+  });
+
   it('renders Local settings without removed Cloud sections', () => {
     const screen = render(<SettingsScreen />);
 
@@ -83,5 +94,24 @@ describe('Local-only Settings', () => {
       }),
       expect.any(Function),
     );
+  });
+
+  it.each([false, true])('opens the Bot mailbox with computer paired: %s', (paired) => {
+    if (paired) mockComputers = [{
+      bridgeId: 'bridge-a', computerName: 'Test Mac', pairedAt: 0,
+      permissions: ['session:create'], transportKind: 'tailscale_vpn',
+    }];
+    const screen = render(<SettingsScreen />);
+
+    expect(screen.getByRole('header', { name: 'Bot mailbox' })).toBeTruthy();
+    expect(Boolean(screen.queryByRole('button', { name: 'Manage Bot mailbox · Test Mac' }))).toBe(paired);
+    fireEvent.press(screen.getByRole('button', { name: 'Saved shortcuts and workspace status' }));
+    expect(mockPush).toHaveBeenCalledWith('/(main)/bots');
+
+    fireEvent.press(screen.getByRole('button', { name: 'Local devices' }));
+    expect(mockPush).toHaveBeenLastCalledWith(paired ? '/(main)/computer' : '/(onboarding)/computer');
+
+    fireEvent.press(screen.getByRole('button', { name: 'Go back' }));
+    expect(mockReplace).toHaveBeenCalledWith(paired ? '/(main)' : '/(onboarding)');
   });
 });

@@ -12,6 +12,7 @@ jest.mock('@auth/computerBridge', () => ({
   requestBotMailbox: jest.fn(),
 }));
 jest.mock('@lib/confirm', () => ({ confirmAction: jest.fn() }));
+jest.mock('expo-router', () => ({ useRouter: () => ({ push: jest.fn() }) }));
 jest.mock('@components/PrivacyShield', () => ({ PrivacyShield: () => null }));
 jest.mock('react-native-safe-area-context', () => ({
   SafeAreaProvider: ({ children }: { children: React.ReactNode }) => children,
