@@ -515,7 +515,7 @@ export class DevinSessionStore {
       // Persisted activity carries only recorded timestamps; wall-clock
       // fallbacks would inflate durations on every reload.
       const activity = new ActivityLog({ implicitTimestamps: false });
-      const lockAlive = await this.sessionLockAlive(sessionId);
+      const lockAlive = (await this.sessionLockAlive(sessionId)) === true;
 
       // Chain rows are newest-first; process oldest-first so messages and
       // activity entries land in chronological order.
@@ -669,7 +669,9 @@ export class DevinSessionStore {
     if (!this.supported) return null;
     const sessionId = sessionIdSchema.parse(sessionIdInput);
     // A dead lock answers the question without ever touching SQLite.
-    if (!(await this.sessionLockAlive(sessionId))) return null;
+    const lockAlive = await this.sessionLockAlive(sessionId);
+    if (lockAlive === false) return { active: false, updatedAt: 0 };
+    if (lockAlive === null) return null;
     const database = this.openDatabase();
     try {
       database.exec('PRAGMA query_only = ON; BEGIN;');
@@ -885,14 +887,14 @@ export class DevinSessionStore {
     return states;
   }
 
-  private async sessionLockAlive(sessionId: string): Promise<boolean> {
+  private async sessionLockAlive(sessionId: string): Promise<boolean | null> {
     try {
       const content = await readFile(join(this.lockDirectory, `${sessionId}.lock`));
       const pid = Number.parseInt(content.subarray(0, MAXIMUM_LOCK_BYTES).toString('utf8'), 10);
-      if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
+      if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return null;
       return this.isProcessAlive(pid);
-    } catch {
-      return false;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'ENOENT' ? false : null;
     }
   }
 

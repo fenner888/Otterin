@@ -2,8 +2,13 @@ import { z } from 'zod';
 
 import { statusLabels } from '@theme/tokens';
 import {
+  mailboxMobileRequestSchema,
+  mailboxMobileStateSchema,
   mailboxPhoneRequestSchema,
   mailboxPhoneStateSchema,
+  mailboxStatusResultSchema,
+  type MailboxMobileRequest,
+  type MailboxMobileState,
   type MailboxPhoneCommand,
   type MailboxPhoneState,
 } from '../../bridge/src/bot-mailbox-schema';
@@ -99,6 +104,7 @@ const bridgeMethodSchema = z.enum([
   'bridge.version',
   'device.revoke',
   'bot.mailbox',
+  'bot.mailbox.mobile',
   'session.list',
   'session.load',
   'session.activity',
@@ -627,6 +633,7 @@ const permissionByMethod = {
   'bridge.version': 'bridge:health',
   'device.revoke': 'bridge:health',
   'bot.mailbox': 'session:create',
+  'bot.mailbox.mobile': 'session:create',
   'session.list': 'session:metadata:read',
   'session.load': 'session:content:read',
   'session.activity': 'session:content:read',
@@ -647,6 +654,7 @@ function bodyForMethod(method: SupportedMethod, input: unknown): object {
   if (method === 'bridge.version') return bridgeVersionBodySchema.parse(input);
   if (method === 'device.revoke') return deviceRevokeBodySchema.parse(input);
   if (method === 'bot.mailbox') return mailboxPhoneRequestSchema.parse(input);
+  if (method === 'bot.mailbox.mobile') return mailboxMobileRequestSchema.parse(input);
   if (method === 'session.list') return sessionListBodySchema.parse(input);
   if (method === 'session.load') return sessionLoadBodySchema.parse(input);
   if (method === 'session.activity') return sessionActivityBodySchema.parse(input);
@@ -671,6 +679,12 @@ function publicResponseError(
   method: SupportedMethod,
   body: Record<string, unknown>,
 ): ComputerBridgeError {
+  if (status === 403 && method === 'bot.mailbox.mobile' && body.error === 'permission_denied') {
+    return new ComputerBridgeError(
+      'Start sessions permission is not allowed for this iPhone on Connector.',
+      'permission_denied',
+    );
+  }
   if (status === 404) {
     return new ComputerBridgeError(
       'This iPhone is no longer authorized by the paired local device.',
@@ -1151,6 +1165,50 @@ export async function requestBotMailbox(
       return requestComputer(credential, 'bot.mailbox', command);
     });
   return mailboxPhoneStateSchema.parse(response.body);
+}
+
+export type BotMailboxRead =
+  | { kind: 'modern'; mailbox: MailboxMobileState }
+  | { kind: 'legacy'; mailbox: MailboxPhoneState };
+
+async function requestMobileBotMailbox(bridgeId: string, command: MailboxMobileRequest) {
+  const credential = (await validatedComputerRegistry()).find((item) => item.bridgeId === bridgeId);
+  if (!credential || isScreenshotFixtureMode()) {
+    throw new ComputerBridgeError('This computer is not paired.', 'not_paired');
+  }
+  try {
+    return (await requestComputer(credential, 'bot.mailbox.mobile', command)).body;
+  } catch (cause) {
+    if (cause instanceof ComputerBridgeError && cause.code === 'invalid_request') {
+      throw new ComputerBridgeError('Update Connector to use Bots.', 'unsupported_method');
+    }
+    throw cause;
+  }
+}
+
+export async function readBotMailbox(bridgeId: string, fallbackToLegacy = false): Promise<BotMailboxRead> {
+  try {
+    const mailbox = mailboxMobileStateSchema.parse(await requestMobileBotMailbox(bridgeId, { action: 'list' }));
+    return { kind: 'modern', mailbox };
+  } catch (cause) {
+    if (!(cause instanceof ComputerBridgeError) || cause.code !== 'unsupported_method') throw cause;
+    try {
+      const mailbox = await requestBotMailbox(bridgeId, { action: 'list' });
+      if (fallbackToLegacy) return { kind: 'legacy', mailbox };
+    } catch (legacyCause) {
+      if (legacyCause instanceof ComputerBridgeError &&
+        (legacyCause.code === 'authorization_failed' || legacyCause.code === 'unavailable')) throw legacyCause;
+    }
+    throw cause;
+  }
+}
+
+export async function requestBotWorkspaceStatus(bridgeId: string, grantId: string) {
+  return mailboxStatusResultSchema.parse(await requestMobileBotMailbox(bridgeId, { action: 'status.request', grantId }));
+}
+
+export async function readBotWorkspaceStatus(bridgeId: string, nonce: string) {
+  return mailboxStatusResultSchema.parse(await requestMobileBotMailbox(bridgeId, { action: 'status.result', nonce }));
 }
 
 export interface ComputerBridgeConnection {

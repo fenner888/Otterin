@@ -1202,6 +1202,7 @@ export default function ComputerSessionDetailScreen() {
         <ComputerHandoffSheet
           key={`${bridgeId}:${sessionId}`}
           workspaceName={handoffWorkspace}
+          computers={computers}
           onClose={() => setShowHandoff(false)}
         />
       )}

@@ -113,6 +113,7 @@ export const connectorEventSchema = z.discriminatedUnion('type', [
         z.literal(200),
         z.literal(202),
         z.literal(400),
+        z.literal(403),
         z.literal(404),
         z.literal(409),
         z.literal(413),

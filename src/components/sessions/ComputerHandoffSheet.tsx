@@ -14,8 +14,10 @@ import {
   sendCloudHandoff,
 } from '@api/cloudSessions';
 import { useCloudAccess } from '@auth/cloudAccess';
+import type { PairedComputerSummary } from '@auth/pairedComputers';
 import { PrivacyShield } from '@components/PrivacyShield';
 import { buildCloudHandoff, isValidHandoffRepository } from '@lib/cloudHandoff';
+import { useBotMailboxLabels } from '@lib/useBotMailboxLabels';
 import { useTheme } from '@theme/index';
 
 const closedStatuses = new Set(['exit', 'error', 'terminated', 'expired']);
@@ -52,9 +54,11 @@ function HandoffSafeArea({ children }: PropsWithChildren) {
 export function ComputerHandoffSheet({
   workspaceName,
   onClose,
+  computers = [],
 }: {
   workspaceName: string;
   onClose: () => void;
+  computers?: PairedComputerSummary[];
 }) {
   const router = useRouter();
   const { tokens } = useTheme();
@@ -68,6 +72,7 @@ export function ComputerHandoffSheet({
   const [branch, setBranch] = useState('');
   const [summary, setSummary] = useState('');
   const [useExisting, setUseExisting] = useState(false);
+  const findGrantLabel = useBotMailboxLabels(computers, useExisting);
   const [target, setTarget] = useState<string>();
   const [error, setError] = useState<string>();
   const [sending, setSending] = useState(false);
@@ -149,7 +154,8 @@ export function ComputerHandoffSheet({
           return [];
         }
         const bot = cloudBotId(session, mappings);
-        return bot ? [[session.session_id, { session, bot }] as const] : [];
+        const label = findGrantLabel(session)?.name ?? (bot ? cloudBotLabel(bot, mappings) : undefined);
+        return label ? [[session.session_id, { session, label }] as const] : [];
       }),
     ),
   );
@@ -431,7 +437,7 @@ export function ComputerHandoffSheet({
                     No Bot-attributed sessions found on the loaded pages.
                   </Text>
                 )}
-                {Array.from(bots, ([id, { session, bot }]) => (
+                {Array.from(bots, ([id, { session, label }]) => (
                   <Pressable
                     key={id}
                     accessibilityRole="radio"
@@ -444,7 +450,7 @@ export function ComputerHandoffSheet({
                       {session.title || 'Untitled session'}
                     </Text>
                     <Text className="text-text-low text-text14">
-                      {cloudBotLabel(bot, mappings)} · {id}
+                      {label} · {id}
                     </Text>
                   </Pressable>
                 ))}

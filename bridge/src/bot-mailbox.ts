@@ -7,6 +7,7 @@ import {
   mailboxCredentialsSchema,
   mailboxAccessReplySchema,
   mailboxHelloSchema,
+  mailboxStatusNonceSchema,
   mailboxWorkspaceSchema,
   maximumBotAccessRequests,
   maximumBotGrants,
@@ -17,6 +18,9 @@ import {
   type MailboxAudit,
   type MailboxPhoneCommand,
   type MailboxPhoneState,
+  type MailboxMobileState,
+  type MailboxStatusFailure,
+  type MailboxStatusResult,
   type MailboxState,
 } from './bot-mailbox-schema';
 import { safeDisplayText } from './safe-text';
@@ -30,6 +34,9 @@ const dayMs = 24 * 60 * 60_000;
 const maximumGrantMs = 30 * dayMs;
 const maximumReplyBytes = 4 * 1024 * 1024;
 const marker = 'OTTERIN_MAILBOX_V1 ';
+const statusWaitMs = 90_000;
+const maximumStatusChecks = 50;
+const maximumStatusPages = 10;
 export class MailboxAccessUnavailableError extends Error {}
 export class MailboxAccessSameCreatorError extends Error {}
 
@@ -50,7 +57,7 @@ const cloudMessage = z.object({
 });
 const workspace = { workspaceId: mailboxWorkspaceSchema };
 const botRequest = z.discriminatedUnion('action', [
-  z.object({ action: z.literal('status'), ...workspace }).strict(),
+  z.object({ action: z.literal('status'), ...workspace, nonce: mailboxStatusNonceSchema.optional() }).strict(),
   z
     .object({
       action: z.literal('start'),
@@ -78,6 +85,19 @@ const pageFields = {
 };
 const sessionPage = z.object({ ...pageFields, items: z.array(cloudSession).max(25) });
 const messagePage = z.object({ ...pageFields, items: z.array(cloudMessage).max(25) });
+type StatusCheck = {
+  deviceId: string;
+  grant: MailboxState['grants'][number];
+  requestedAt: number;
+  configurationRevision: number;
+  armed: boolean;
+  processing?: boolean;
+  result?: MailboxStatusResult;
+};
+
+function statusFailure(reason: MailboxStatusFailure): MailboxStatusResult {
+  return { status: 'failed', reason };
+}
 
 interface Registry {
   mailboxState(): MailboxState;
@@ -178,6 +198,8 @@ async function boundedJson(response: Response): Promise<unknown> {
 export class BotMailbox {
   readonly tag: string;
   private readonly pending = new Map<string, Pending>();
+  private readonly statusChecks = new Map<string, StatusCheck>();
+  private readonly routeNames = new Map<string, string>();
   private readonly cursors = new Map<string, string>();
   private readonly lifetime = new AbortController();
   private pollController: AbortController | undefined;
@@ -214,6 +236,8 @@ export class BotMailbox {
     this.lifetime.abort();
     this.pollController?.abort();
     this.pending.clear();
+    this.statusChecks.clear();
+    this.routeNames.clear();
     this.cursors.clear();
     return this.registry.flushWrites();
   }
@@ -244,6 +268,7 @@ export class BotMailbox {
     if (this.lifetime.signal.aborted) throw new Error('Mailbox stopped');
     ++this.configurationRevision;
     ++this.changes;
+    this.routeNames.clear();
     this.pollController?.abort();
     this.pending.clear();
     this.cursors.clear();
@@ -266,6 +291,7 @@ export class BotMailbox {
   async disconnect(): Promise<void> {
     ++this.configurationRevision;
     ++this.changes;
+    this.routeNames.clear();
     this.pollController?.abort();
     this.pending.clear();
     this.cursors.clear();
@@ -288,6 +314,105 @@ export class BotMailbox {
         expiresAt,
       })),
     };
+  }
+
+  async mobileView(deviceId: string): Promise<MailboxMobileState> {
+    if (!this.canApprove(deviceId)) throw new Error('Phone not authorized');
+    await this.refresh();
+    const revision = this.configurationRevision;
+    const view = await this.view(true);
+    const { credentials } = this.registry.mailboxState();
+    const options = credentials ? await this.workspaceOptions() : [];
+    if (!this.canApprove(deviceId) || revision !== this.configurationRevision || this.changes ||
+      view.configured !== Boolean(credentials)) {
+      throw new Error('Mailbox changed while loading');
+    }
+    const { grants } = this.registry.mailboxState();
+    return {
+      ...view,
+      ...(credentials ? {
+        organizationFingerprint: createHash('sha256').update(credentials.orgId).digest('hex'),
+      } : {}),
+      grants: grants.filter((grant) => grant.expiresAt > this.now()).map((grant) => {
+        const { revision: grantId, botId, userId, cloudSessionId, workspaceId, status, start, expiresAt } = grant;
+        const name = grant.name ?? this.routeNames.get(this.statusRouteKey(grant));
+        const workspaceName = options.find(({ id }) => id === grant.workspaceId)?.name;
+        return {
+          grantId, botId, userId, cloudSessionId, workspaceId, status, start, expiresAt,
+          ...(name ? { name } : {}), ...(workspaceName ? { workspaceName } : {}),
+        };
+      }),
+    };
+  }
+
+  private statusRouteKey({ cloudSessionId, userId }: Pick<BotGrantInput, 'cloudSessionId' | 'userId'>) {
+    return JSON.stringify([this.configurationRevision, cloudSessionId, userId]);
+  }
+
+  async requestStatus(grantId: string, deviceId: string): Promise<MailboxStatusResult> {
+    if (!this.canApprove(deviceId)) return statusFailure('denied');
+    const { credentials, grants } = this.registry.mailboxState();
+    const grant = grants.find(({ revision }) => revision === grantId);
+    if (!credentials || !grant) return statusFailure('revoked');
+    if (grant.expiresAt <= this.now()) return statusFailure('expired');
+    if (!grant.status) return statusFailure('out_of_scope');
+    const requestedAt = this.now();
+    for (const [nonce, check] of this.statusChecks) {
+      if (requestedAt - check.requestedAt >= freshnessMs) this.statusChecks.delete(nonce);
+      else if (check.deviceId === deviceId && check.grant.revision === grantId &&
+        !check.result && requestedAt - check.requestedAt < statusWaitMs) {
+        return { status: 'waiting', nonce };
+      }
+    }
+    if (this.statusChecks.size >= maximumStatusChecks) return statusFailure('busy');
+    const nonce = randomUUID();
+    const check: StatusCheck = {
+      deviceId, grant, requestedAt, configurationRevision: this.configurationRevision, armed: false,
+    };
+    const fail = (reason: MailboxStatusFailure) => {
+      const result = statusFailure(reason);
+      check.result = result;
+      return result;
+    };
+    this.statusChecks.set(nonce, check);
+    try {
+      const query = new URLSearchParams({ first: '25', tags: this.tag, session_ids: grant.cloudSessionId });
+      const page = sessionPage.parse(await this.request(credentials, `?${query}`, this.lifetime.signal));
+      const invalid = this.checkStatusGrant(check);
+      if (invalid) return fail(invalid);
+      if (!page.items.some((session) => !session.is_archived && session.org_id === credentials.orgId &&
+        session.tags.includes(this.tag) && normalizeCloudSessionId(session.session_id) === grant.cloudSessionId &&
+        session.user_id === grant.userId)) return fail('not_checked_in');
+      const command = marker + JSON.stringify({ action: 'status', workspaceId: grant.workspaceId, nonce });
+      check.armed = true;
+      const posted = await this.reply(grant.cloudSessionId, check.configurationRevision,
+        'Otterin workspace status check: emit the following exact single line as a Devin-authored message in this dedicated session. Do not infer the result; wait for the Connector reply.\n' + command);
+      if (!posted) return fail('cloud_unavailable');
+      return this.statusResult(nonce, deviceId);
+    } catch {
+      return fail('cloud_unavailable');
+    }
+  }
+
+  statusResult(nonce: string, deviceId: string): MailboxStatusResult {
+    if (!this.canApprove(deviceId)) return statusFailure('denied');
+    const check = this.statusChecks.get(nonce);
+    if (!check || check.deviceId !== deviceId) return statusFailure('request_unavailable');
+    const invalid = this.checkStatusGrant(check);
+    if (invalid) return statusFailure(invalid);
+    if (check.result) return check.result;
+    return this.now() - check.requestedAt >= statusWaitMs
+      ? statusFailure('timed_out')
+      : { status: 'waiting', nonce };
+  }
+
+  private checkStatusGrant(check: StatusCheck): MailboxStatusFailure | undefined {
+    if (!this.canApprove(check.deviceId)) return 'denied';
+    if (check.grant.expiresAt <= this.now()) return 'expired';
+    if (this.lifetime.signal.aborted || this.changes ||
+      this.activeGrant(check.grant.userId, check.configurationRevision)?.revision !== check.grant.revision) {
+      return 'revoked';
+    }
   }
 
   async publicView({ includeAccessRequestDetails = true, includeDesktopHints = true } = {}) {
@@ -560,6 +685,15 @@ export class BotMailbox {
           continue;
         const id = normalizeCloudSessionId(session.session_id);
         if (!include(id, { ...session, user_id: session.user_id })) continue;
+        if (!discovery && !session.is_archived && session.title && !this.changes &&
+          revision === this.configurationRevision) {
+          const key = this.statusRouteKey({ cloudSessionId: id, userId: session.user_id });
+          const name = safeDisplayText(session.title, 80, '');
+          if (name) {
+            if (this.routeNames.size >= maximumBotGrants * 2) this.routeNames.clear();
+            this.routeNames.set(key, name);
+          }
+        }
         const path = this.sessionPath(id);
         let cursor = discovery ? undefined : this.cursors.get(id);
         for (
@@ -576,7 +710,7 @@ export class BotMailbox {
             if (discovery) {
               await this.handleHello(id, session.user_id, session.title, message, revision, signal);
             } else {
-              await this.handleMessage(id, session.user_id, message, revision, signal);
+              await this.handleMessage(id, session.user_id, message, revision, signal, session.is_archived === true);
             }
           }
           if (!messages.end_cursor || messages.end_cursor === cursor) break;
@@ -606,6 +740,7 @@ export class BotMailbox {
     message: z.infer<typeof cloudMessage>,
     revision: number,
     signal: AbortSignal,
+    archived: boolean,
   ): Promise<void> {
     const createdAt = timestamp(message.created_at);
     if (
@@ -626,6 +761,10 @@ export class BotMailbox {
     const parsed = botRequest.safeParse(raw);
     if (!parsed.success) return;
     const request = parsed.data;
+    if (request.action === 'status' && request.nonce) {
+      if (!archived) await this.handleStatusCheck(sessionId, userId, request.workspaceId, request.nonce, createdAt, signal);
+      return;
+    }
     const id = createHash('sha256')
       .update(JSON.stringify([sessionId, message.event_id]))
       .digest('hex');
@@ -720,6 +859,60 @@ export class BotMailbox {
           : 'Otterin status: no active sessions in the granted workspace.',
     );
     this.audit('status_returned');
+  }
+
+  private async handleStatusCheck(
+    sessionId: string, userId: string, workspaceId: string, nonce: string,
+    createdAt: number, signal: AbortSignal,
+  ): Promise<void> {
+    const check = this.statusChecks.get(nonce);
+    if (!check?.armed || check.result || check.processing || signal.aborted ||
+      createdAt < Math.floor(check.requestedAt / 1000) * 1000 || this.now() - check.requestedAt >= statusWaitMs ||
+      this.checkStatusGrant(check) || !check.grant.status ||
+      check.grant.cloudSessionId !== sessionId || check.grant.userId !== userId ||
+      check.grant.workspaceId !== workspaceId) return;
+    check.processing = true;
+    let result: MailboxStatusResult;
+    try {
+      const destination = (await this.workspaceOptions()).find(({ id }) => id === workspaceId);
+      if (signal.aborted || this.checkStatusGrant(check)) return;
+      if (!destination) result = statusFailure('workspace_unavailable');
+      else if (!this.sessions.isSessionListSupported()) result = statusFailure('activity_unavailable');
+      else result = await this.inspectWorkspace(destination.path, check, signal);
+    } catch {
+      result = statusFailure('activity_unavailable');
+    }
+    if (signal.aborted || this.checkStatusGrant(check) || this.now() - check.requestedAt >= statusWaitMs) return;
+    const posted = await this.reply(sessionId, check.configurationRevision, marker + JSON.stringify({
+      result: 'workspace_status', nonce, ...result,
+    }));
+    if (signal.aborted || this.checkStatusGrant(check)) return;
+    check.result = posted ? result : statusFailure('reply_failed');
+    if (posted && (result.status === 'active' || result.status === 'idle')) this.audit('status_returned');
+  }
+
+  private async inspectWorkspace(path: string, check: StatusCheck, signal: AbortSignal): Promise<MailboxStatusResult> {
+    let cursor: string | undefined;
+    let missingActivity = false;
+    const seen = new Set<string>();
+    for (let index = 0; index < maximumStatusPages; index++) {
+      const invalid = this.checkStatusGrant(check);
+      if (invalid) return statusFailure(invalid);
+      if (signal.aborted || this.now() - check.requestedAt >= statusWaitMs) return statusFailure('timed_out');
+      const page = await this.sessions.listSessions(cursor ? { cursor } : {});
+      const matches = page.sessions.filter(({ cwd }) => cwd === path);
+      if (matches.some(({ activity }) => activity?.active)) {
+        return { status: 'active', checkedAt: this.now() };
+      }
+      missingActivity ||= matches.some(({ activity }) => activity?.active !== false);
+      if (!page.nextCursor) {
+        return missingActivity ? statusFailure('incomplete') : { status: 'idle', checkedAt: this.now() };
+      }
+      if (seen.has(page.nextCursor)) break;
+      seen.add(page.nextCursor);
+      cursor = page.nextCursor;
+    }
+    return statusFailure('incomplete');
   }
 
   private async handleHello(

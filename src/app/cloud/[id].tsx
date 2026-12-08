@@ -14,13 +14,17 @@ import {
   listCloudMessages,
 } from '@api/cloudSessions';
 import { useCloudAccess } from '@auth/cloudAccess';
+import { useConnections } from '@auth/ConnectionContext';
 import { CloudSessionButton, CloudSessionHeader } from '@components/sessions/CloudSessionChrome';
+import { useBotMailboxLabels } from '@lib/useBotMailboxLabels';
 import { useTheme } from '@theme/index';
 
 export default function CloudSessionDetailScreen() {
   const { tokens } = useTheme();
   const enabled = useCloudAccess((state) => state.enabled);
   const mappings = useCloudAccess((state) => state.botMappings);
+  const { computers } = useConnections();
+  const findGrantLabel = useBotMailboxLabels(computers ?? [], enabled);
   const { id } = useLocalSearchParams();
   const sessionId = isCloudSessionId(id) ? id : '';
   const session = useQuery({
@@ -46,6 +50,7 @@ export default function CloudSessionDetailScreen() {
   const details = session.data;
   const url = details && cloudWebUrl(details.url);
   const bot = details && cloudBotId(details, mappings);
+  const grant = details && findGrantLabel(details);
 
   return (
     <SafeAreaView className="flex-1 bg-surface0" edges={['top']}>
@@ -74,7 +79,7 @@ export default function CloudSessionDetailScreen() {
             )}
             {details && (
               <Text className="text-text-low text-text12">
-                {cloudSessionStatus(details)} · {bot ? cloudBotLabel(bot, mappings) : 'Cloud'}
+                {cloudSessionStatus(details)} · {grant?.name ?? (bot ? cloudBotLabel(bot, mappings) : 'Cloud')}
               </Text>
             )}
             {url && (

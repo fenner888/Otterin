@@ -17,7 +17,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useRouter, useSegments } from 'expo-router';
+import { useLocalSearchParams, useRouter, useSegments } from 'expo-router';
 
 import { useConnections } from '@auth/ConnectionContext';
 import {
@@ -167,6 +167,7 @@ function pairingFailureMessage(error: unknown, stage: ComputerPairingStatus | nu
 
 export default function ComputerConnectionScreen() {
   const router = useRouter();
+  const { returnTo } = useLocalSearchParams();
   const inOnboarding = useSegments()[0] === '(onboarding)';
   const { tokens } = useTheme();
   const insets = useSafeAreaInsets();
@@ -342,7 +343,9 @@ export default function ComputerConnectionScreen() {
       setPhase('success');
       setPairingStatus('complete');
       await refreshComputers();
-      if (mountedRef.current && !controller.signal.aborted) router.replace('/(main)');
+      if (mountedRef.current && !controller.signal.aborted) {
+        router.replace(returnTo === 'bots' ? '/(main)/bots' : '/(main)');
+      }
     } catch (pairingError) {
       if (!mountedRef.current) return;
       resetForRetry(

@@ -44,8 +44,8 @@ export type RejectionCategory =
 
 export interface RequestRejection {
   ok: false;
-  status: 400 | 404;
-  body: { error: 'invalid_request' | 'not_found' };
+  status: 400 | 403 | 404;
+  body: { error: 'invalid_request' | 'permission_denied' | 'not_found' };
   auditCategory: RejectionCategory;
 }
 
@@ -178,7 +178,11 @@ export function authorizeRequest(
   const bodyResult = bodySchemas[envelope.method].safeParse(envelope.body);
   if (!bodyResult.success) return invalidRequest();
   const permission = permissionByMethod[envelope.method];
-  if (!device.permissions.includes(permission)) return notFound('authorization');
+  if (!device.permissions.includes(permission)) {
+    return envelope.method === 'bot.mailbox.mobile'
+      ? { ok: false, status: 403, body: { error: 'permission_denied' }, auditCategory: 'authorization' }
+      : notFound('authorization');
+  }
   if (
     (envelope.method === 'session.prompt' || envelope.method === 'session.create') &&
     'autoApprove' in bodyResult.data &&

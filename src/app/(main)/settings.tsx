@@ -117,7 +117,7 @@ export default function SettingsScreen() {
             </View>
           )}
           <CloudAccessSettings />
-          {cloudEnabled && computers.length > 0 && <BotMailboxSettings computers={computers} />}
+          {computers.length > 0 && <BotMailboxSettings computers={computers} />}
         </View>
 
         <Text className="text-text-low text-text12 font-medium uppercase mb-2">Appearance</Text>

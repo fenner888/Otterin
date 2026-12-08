@@ -1,9 +1,10 @@
-import { type PropsWithChildren, useEffect, useRef, useState } from 'react';
-import { Clipboard, Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { type PropsWithChildren, useCallback, useEffect, useRef, useState } from 'react';
+import { AppState, Clipboard, Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 
-import { ComputerBridgeError, requestBotMailbox } from '@auth/computerBridge';
+import { ComputerBridgeError, readBotMailbox, requestBotMailbox } from '@auth/computerBridge';
 import type { PairedComputerSummary } from '@auth/pairedComputers';
+import { mailboxReadError } from '@lib/botMailboxPresentation';
 import { confirmAction } from '@lib/confirm';
 import { useTheme } from '@theme/index';
 import {
@@ -195,7 +196,7 @@ export function BotMailboxSettings({ computers }: { computers: PairedComputerSum
         />
       ))}
       {computer && computers.some(({ bridgeId }) => bridgeId === computer.bridgeId) && (
-        <MailboxSheet computer={computer} close={() => setComputer(undefined)} />
+        <MailboxSheet key={computer.bridgeId} computer={computer} close={() => setComputer(undefined)} />
       )}
     </View>
   );
@@ -204,7 +205,9 @@ export function BotMailboxSettings({ computers }: { computers: PairedComputerSum
 function MailboxSheet({ computer, close }: { computer: PairedComputerSummary; close: () => void }) {
   const { tokens } = useTheme();
   const working = useRef(false);
+  const readSequence = useRef(0);
   const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [mailbox, setMailbox] = useState<MailboxPhoneState>();
   const [error, setError] = useState<string>();
   const [botId, setBotId] = useState('');
@@ -216,6 +219,34 @@ function MailboxSheet({ computer, close }: { computer: PairedComputerSummary; cl
   const [days, setDays] = useState('1');
   const [addingManually, setAddingManually] = useState(false);
   const [copiedCheckIn, setCopiedCheckIn] = useState(false);
+  const [advanced, setAdvanced] = useState(false);
+
+  const refresh = useCallback(async () => {
+    const sequence = ++readSequence.current;
+    setLoading(true);
+    setMailbox(undefined);
+    setError(undefined);
+    try {
+      const { mailbox: next } = await readBotMailbox(computer.bridgeId, true);
+      if (sequence === readSequence.current) setMailbox(next);
+    } catch (cause) {
+      if (sequence === readSequence.current) setError(mailboxReadError(cause));
+    } finally {
+      if (sequence === readSequence.current) setLoading(false);
+    }
+  }, [computer.bridgeId]);
+  const invalidateRead = useCallback(() => { readSequence.current++; }, []);
+
+  useEffect(() => {
+    refresh();
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') refresh();
+    });
+    return () => {
+      invalidateRead();
+      subscription.remove();
+    };
+  }, [invalidateRead, refresh]);
 
   async function send(command: MailboxPhoneCommand) {
     if (working.current) return;
@@ -223,7 +254,10 @@ function MailboxSheet({ computer, close }: { computer: PairedComputerSummary; cl
     setBusy(true);
     setError(undefined);
     try {
-      setMailbox(await requestBotMailbox(computer.bridgeId, command));
+      const next = await requestBotMailbox(computer.bridgeId, command);
+      readSequence.current++;
+      setLoading(false);
+      setMailbox(next);
     } catch (cause) {
       if (cause instanceof ComputerBridgeError &&
         (cause.code === 'mailbox_access_unavailable' || cause.code === 'mailbox_access_same_creator')) {
@@ -235,9 +269,7 @@ function MailboxSheet({ computer, close }: { computer: PairedComputerSummary; cl
         return;
       }
       setMailbox(undefined);
-      setError(
-        'Mailbox request could not be confirmed. Check Connector and its Start sessions permission, then refresh.',
-      );
+      setError(mailboxReadError(cause));
     } finally {
       working.current = false;
       setBusy(false);
@@ -285,26 +317,26 @@ function MailboxSheet({ computer, close }: { computer: PairedComputerSummary; cl
           <MailboxButton label="Close Bot mailbox" onPress={close} />
           <MailboxButton
             label="Refresh grants and start requests"
-            disabled={busy}
-            onPress={() => send({ action: 'list' })}
+            disabled={busy || loading}
+            onPress={refresh}
           />
           {error && (
             <Text accessibilityRole="alert" className="text-failed text-text14">
               {error}
             </Text>
           )}
-          {!mailbox?.configured && (
+          {loading && <Text className="text-text-mid text-text14">Loading mailbox…</Text>}
+          {mailbox?.configured === false && (
             <Text className="text-text-mid text-text14">
-              Enable the mailbox in Connector on your Mac or PC. Refresh here to load the grants and
-              any requests awaiting approval.
+              Off. Enable the mailbox in Connector on your Mac or PC.
             </Text>
           )}
           {mailbox?.configured && (
             <>
-              <Text selectable className="text-text-mid text-text14">
-                Mailbox tag: {mailbox.tag}
-              </Text>
-              <MailboxButton
+              <Text className="text-text-mid text-text14">Enabled</Text>
+              <MailboxButton label={advanced ? 'Hide Advanced' : 'Advanced'} onPress={() => setAdvanced(!advanced)} />
+              {advanced && <Text selectable className="text-text-mid text-text14">Mailbox tag: {mailbox.tag}</Text>}
+              {advanced && <MailboxButton
                 label={copiedCheckIn ? 'Bot check-in message copied' : 'Copy Bot check-in message'}
                 onPress={() => {
                   Clipboard.setString(
@@ -313,7 +345,7 @@ function MailboxSheet({ computer, close }: { computer: PairedComputerSummary; cl
                   );
                   setCopiedCheckIn(true);
                 }}
-              />
+              />}
               <AccessRequests mailbox={mailbox} busy={busy} send={send} />
               <Text accessibilityRole="header" className="text-text-hi text-text16">
                 Pending starts
@@ -324,7 +356,7 @@ function MailboxSheet({ computer, close }: { computer: PairedComputerSummary; cl
               {mailbox.pending.map((request) => (
                 <View key={request.id} className="rounded-card bg-surface1 p-3 gap-2">
                   <Text className="text-text-hi text-text14">
-                    {request.botId} · {request.workspaceName}
+                    {mailbox.grants.find((grant) => grant.botId === request.botId)?.name ?? 'Connected Bot'} · {request.workspaceName}
                   </Text>
                   <Text className="text-text-mid text-text12">
                     Expires {new Date(request.expiresAt).toLocaleTimeString()}
@@ -361,16 +393,15 @@ function MailboxSheet({ computer, close }: { computer: PairedComputerSummary; cl
               {mailbox.grants.map((grant) => (
                 <View key={grant.userId} className="rounded-card bg-surface1 p-3 gap-2">
                   <Text className="text-text-hi text-text14">
-                    {grant.botId} · {grant.userId}
+                    {grant.name ?? 'Connected Bot'}
                   </Text>
                   <Text className="text-text-mid text-text12">
-                    {grant.cloudSessionId} ·{' '}
                     {mailbox.workspaces.find((workspace) => workspace.id === grant.workspaceId)
                       ?.name ?? 'Workspace unavailable'}
                   </Text>
-                  <Text selectable className="text-text-mid text-text12">
-                    {grant.workspaceId}
-                  </Text>
+                  {advanced && <Text selectable className="text-text-mid text-text12">
+                    {grant.botId} · {grant.userId} · {grant.cloudSessionId} · {grant.workspaceId}
+                  </Text>}
                   <Text className="text-text-mid text-text12">
                     {[grant.status && 'Read status', grant.start && 'Request starts']
                       .filter(Boolean)

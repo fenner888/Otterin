@@ -1,3 +1,4 @@
+import { CryptoDigestAlgorithm, digestStringAsync } from 'expo-crypto';
 import { create } from 'zustand';
 import { z } from 'zod';
 
@@ -50,6 +51,13 @@ let initialization: Promise<void> | undefined;
 let storageWrite: Promise<void> | undefined;
 let revision = 0;
 const inFlight = new Set<AbortController>();
+
+export async function cloudOrganizationFingerprint(): Promise<string | undefined> {
+  const current = credentials;
+  if (!current || !useCloudAccess.getState().enabled) return;
+  const fingerprint = await digestStringAsync(CryptoDigestAlgorithm.SHA256, current.orgId);
+  if (credentials === current && useCloudAccess.getState().enabled) return fingerprint;
+}
 
 export function initializeCloudAccess(): Promise<void> {
   const startedAt = revision;
