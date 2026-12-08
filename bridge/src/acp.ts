@@ -1244,6 +1244,7 @@ export class AcpSessionClient {
   private canCloseSessions = false;
   private readonly listedSessions = new Map<string, CachedSessionMetadata>();
   private readonly loadedSessions = new Set<string>();
+  private readonly ownershipReleases = new Map<string, 'closing' | 'deferred'>();
   private readonly lastLoadedMessages = new Map<string, AcpHistoryMessage[]>();
   private readonly sessionModes = new Map<string, AcpSessionModeState>();
   private activeLoad: ReplayCollector | null = null;
@@ -1272,6 +1273,7 @@ export class AcpSessionClient {
     this.unmatchedMessages = 0;
     this.listedSessions.clear();
     this.loadedSessions.clear();
+    this.ownershipReleases.clear();
     this.sessionModes.clear();
     this.activeLoad = null;
     this.activePromptSessionId = null;
@@ -1629,6 +1631,7 @@ export class AcpSessionClient {
     if (!this.canLoadSessions) throw new Error('ACP agent does not support session loading');
     if (this.activeLoad || this.activePromptSessionId) throw new AcpBusyError();
     const sessionId = sessionIdSchema.parse(input);
+    if (this.ownershipReleases.get(sessionId) === 'closing') throw new AcpBusyError();
     const metadata = this.listedSessions.get(sessionId);
     if (!metadata) throw new Error('ACP session must be listed before loading');
 
@@ -1696,6 +1699,7 @@ export class AcpSessionClient {
     if (!this.child) throw new Error('ACP client is not started');
     const sessionId = sessionIdSchema.parse(sessionIdInput);
     const text = z.string().trim().min(1).max(100_000).parse(textInput);
+    if (this.ownershipReleases.get(sessionId) === 'closing') throw new AcpBusyError();
     if (!this.loadedSessions.has(sessionId)) {
       throw new Error('ACP session must be loaded before prompting');
     }
@@ -1827,14 +1831,20 @@ export class AcpSessionClient {
 
   async releaseSessionOwnership(sessionIdInput: unknown): Promise<void> {
     const sessionId = sessionIdSchema.parse(sessionIdInput);
-    if (!this.loadedSessions.has(sessionId)) return;
-    if (!this.child) {
-      this.loadedSessions.delete(sessionId);
-      this.sessionModelSelectors.delete(sessionId);
-      this.sessionModes.delete(sessionId);
+    const child = this.child;
+    if (
+      !child ||
+      !this.loadedSessions.has(sessionId) ||
+      this.ownershipReleases.get(sessionId) === 'closing'
+    ) {
+      return;
+    }
+    if (this.activePromptSessionId === sessionId) {
+      this.ownershipReleases.set(sessionId, 'deferred');
       return;
     }
     if (this.canCloseSessions) {
+      this.ownershipReleases.set(sessionId, 'closing');
       try {
         await this.request(
           'session/close',
@@ -1843,21 +1853,27 @@ export class AcpSessionClient {
           'session close',
           { abortOnFailure: false },
         );
+        if (this.child !== child) return;
         this.loadedSessions.delete(sessionId);
+        this.ownershipReleases.delete(sessionId);
         this.sessionModelSelectors.delete(sessionId);
         this.sessionModes.delete(sessionId);
         return;
       } catch {
+        if (this.child !== child) return;
         // Idle agents can still release ownership by restarting.
       }
     }
-    if (this.activePromptSessionId) return;
+    if (this.activePromptSessionId) {
+      this.ownershipReleases.set(sessionId, 'deferred');
+      return;
+    }
     const listedSessions = [...this.listedSessions.entries()];
     const lastLoadedMessages = [...this.lastLoadedMessages.entries()].map(
       ([id, messages]) => [id, messages.map((message) => ({ ...message }))] as const,
     );
     const modelCatalog = this.modelCatalog ? cloneModelCatalog(this.modelCatalog) : null;
-    const finishedTurn = this.activeTurn?.sessionId === sessionId ? this.activeTurn : null;
+    const finishedTurn = this.activeTurn;
     const timedOutToolCalls = new Map(
       [...this.timedOutToolCalls].map(([id, toolCallIds]) => [id, new Set(toolCallIds)]),
     );
@@ -1969,8 +1985,15 @@ export class AcpSessionClient {
   }
 
   private startPrompt(sessionId: string, prompt: unknown[]): void {
-    if (this.activeLoad || this.activePromptSessionId) {
+    if (
+      this.activeLoad ||
+      this.activePromptSessionId ||
+      this.ownershipReleases.get(sessionId) === 'closing'
+    ) {
       throw new AcpBusyError();
+    }
+    if (!this.loadedSessions.has(sessionId)) {
+      throw new Error('ACP session must be loaded before prompting');
     }
     const promptText = prompt
       .flatMap((item) => {
@@ -2026,6 +2049,7 @@ export class AcpSessionClient {
 
   private async finishPrompt(sessionId: string): Promise<void> {
     if (this.activePromptSessionId !== sessionId) return;
+    const finishedTurn = this.activeTurn;
     this.clearPendingElicitation(sessionId, true);
     this.clearPendingPermission(sessionId, true);
     this.activePromptSessionId = null;
@@ -2035,7 +2059,11 @@ export class AcpSessionClient {
     // phone can still render the completed turn right after end_turn.
     this.activeTurn?.activity.finishTurn();
     await this.releaseSessionOwnership(sessionId).catch(() => {});
-    if (!this.activePromptSessionId) {
+    for (const [pendingSessionId, state] of this.ownershipReleases) {
+      if (this.activePromptSessionId) break;
+      if (state === 'deferred') await this.releaseSessionOwnership(pendingSessionId).catch(() => {});
+    }
+    if (!this.activePromptSessionId && this.activeTurn === finishedTurn) {
       this.activeActivity = {
         sessionId,
         kind: 'responding',
@@ -2056,6 +2084,7 @@ export class AcpSessionClient {
     this.canCloseSessions = false;
     this.listedSessions.clear();
     this.loadedSessions.clear();
+    this.ownershipReleases.clear();
     this.sessionModes.clear();
     this.sessionModelSelectors.clear();
     this.lastLoadedMessages.clear();
@@ -2706,6 +2735,7 @@ export class AcpSessionClient {
     this.canCloseSessions = false;
     this.listedSessions.clear();
     this.loadedSessions.clear();
+    this.ownershipReleases.clear();
     if (this.activeLoad) this.activeLoad.failed = true;
     this.activeLoad = null;
     this.activePromptSessionId = null;
@@ -2739,6 +2769,7 @@ export class AcpSessionClient {
     this.canCloseSessions = false;
     this.listedSessions.clear();
     this.loadedSessions.clear();
+    this.ownershipReleases.clear();
     if (this.activeLoad) this.activeLoad.failed = true;
     this.activeLoad = null;
     this.activePromptSessionId = null;

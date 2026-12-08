@@ -1007,8 +1007,8 @@ process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) 
     }
   });
 
-  it.each(['unsupported', 'success', 'timeout', 'invalid reply'])(
-    'preserves another accepted prompt when continuation cleanup has %s close',
+  it.each(['unsupported', 'success', 'timeout', 'invalid reply', 'retry later'])(
+    'releases the rejected continuation without interrupting other prompts (%s)',
     async (close) => {
       const directory = mkdtempSync(join(tmpdir(), 'devinx-acp-continuation-'));
       temporaryDirectories.push(directory);
@@ -1028,27 +1028,55 @@ if (request.method === 'initialize') {
     },
   } });
 } else if (request.method === 'session/list') {
-  if (globalThis.otherPromptStarted) {
+  if (globalThis.otherPromptId !== undefined) {
     send({ method: 'session/update', params: { sessionId: 'other-session',
       update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Completed.' } }
     } });
   }
-  send({ id: request.id, result: { sessions: [{ sessionId: 'other-session', cwd: '/tmp/project' }] } });
+  send({ id: request.id, result: { sessions: ['other-session', 'third-session']
+    .map((sessionId) => ({ sessionId, cwd: '/tmp/project' })) } });
 } else if (request.method === 'session/load') {
   send({ id: request.id, result: null });
 } else if (request.method === 'session/new') {
   globalThis.continuationId = request.id;
 } else if (request.method === 'session/prompt' && request.params.sessionId === 'other-session') {
-  globalThis.otherPromptStarted = true;
+  globalThis.otherPromptId = request.id;
   send({ id: globalThis.continuationId, result: {
     sessionId: 'unused-continuation',
     modes: { currentModeId: 'ask', availableModes: [{ id: 'ask', name: 'Ask' }] },
   } });
-} else if (request.method === 'session/close' && request.params.sessionId === 'unused-continuation') {
-  if (close !== 'timeout') send({ id: request.id, result: close === 'invalid reply' ? null : {} });
+} else if (request.method === 'session/prompt' && request.params.sessionId === 'third-session') {
+  globalThis.thirdPromptId = request.id;
+  send({ id: globalThis.pendingCloseId, result: null });
+} else if (request.method === 'session/cancel') {
+  const third = request.params.sessionId === 'third-session';
+  const id = third ? globalThis.thirdPromptId : globalThis.otherPromptId;
+  if (!third) globalThis.otherPromptId = undefined;
+  if (close === 'invalid reply') send({ id, error: { code: -32603, message: 'Prompt failed' } });
+  else send({ id, result: { stopReason: 'cancelled' } });
+} else if (request.method === 'session/close') {
+  if (request.params.sessionId !== 'unused-continuation') {
+    send({ id: request.id, result: {} });
+  } else {
+    const attempt = globalThis.closeAttempt = (globalThis.closeAttempt ?? 0) + 1;
+    if (close === 'retry later' && attempt === 2) globalThis.pendingCloseId = request.id;
+    else if (close === 'success' || (close === 'retry later' ? attempt === 3 : attempt === 2)) {
+      send({ id: request.id, result: {} });
+    } else if (close !== 'timeout') {
+      send({ id: request.id, result: null });
+    }
+  }
 }
 `);
       const client = new AcpSessionClient({ executablePath, requestTimeoutMs: 1_000 });
+      const readEvents = () => readFileSync(logPath, 'utf8').trim().split('\n');
+      async function waitForEvent(event: string, count: number) {
+        for (let attempt = 0; attempt < 100; attempt += 1) {
+          if (readEvents().filter((entry) => entry === event).length >= count) return;
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        expect(readEvents().filter((entry) => entry === event)).toHaveLength(count);
+      }
 
       try {
         await client.start();
@@ -1065,7 +1093,7 @@ if (request.method === 'initialize') {
           otherPrompt(),
         ]);
         expect(client.getActiveTurnSnapshot('other-session')).not.toBeNull();
-        const events = readFileSync(logPath, 'utf8').trim().split('\n');
+        const events = readEvents();
         expect(events.filter((event) => event === 'initialize:')).toHaveLength(1);
         expect(events.filter((event) => event.startsWith('session/prompt:'))).toEqual([
           'session/prompt:other-session',
@@ -1075,6 +1103,29 @@ if (request.method === 'initialize') {
         );
         await client.listSessions();
         expect(client.getSessionTurn('other-session')?.reply).toBe('Completed.');
+
+        client.cancelSession('other-session');
+        if (close === 'unsupported') {
+          await waitForEvent('initialize:', 2);
+        } else if (close === 'success') {
+          await waitForEvent('session/close:other-session', 1);
+          expect(readEvents().filter((entry) => entry === 'session/close:unused-continuation')).toHaveLength(1);
+        } else {
+          await waitForEvent('session/close:unused-continuation', 2);
+          const afterOtherPrompt = readEvents();
+          expect(afterOtherPrompt.lastIndexOf('session/close:unused-continuation')).toBeGreaterThan(
+            afterOtherPrompt.indexOf('session/close:other-session'),
+          );
+          if (close === 'retry later') {
+            await client.loadSession('third-session');
+            await client.promptSession('third-session', 'Do not interrupt.');
+            await client.listSessions();
+            expect(client.getActiveTurnSnapshot('third-session')).not.toBeNull();
+            client.cancelSession('third-session');
+            await waitForEvent('session/close:unused-continuation', 3);
+          }
+          expect(readEvents().filter((entry) => entry === 'initialize:')).toHaveLength(1);
+        }
       } finally {
         await client.stop();
       }
