@@ -32,6 +32,7 @@ describe('Welcome screen', () => {
     expect(logo?.props.accessible).toBe(false);
     expect(branding?.props.accessibilityElementsHidden).toBe(true);
     expect(screen.queryByLabelText('Cloud access')).toBeNull();
+    expect(screen.queryByText('Bots')).toBeNull();
   });
 
   it('lets an opted-in user retry Cloud sign-out without pairing a computer', async () => {
