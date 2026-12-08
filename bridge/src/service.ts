@@ -18,6 +18,7 @@ import {
   AcpAutoApproveUnavailableError,
   AcpNotRunningError,
   defaultActivityLabel,
+  isAcpSessionInUseError,
   type AcpLoadedSession,
   type AcpModelCatalog,
   type AcpPendingElicitation,
@@ -1369,6 +1370,9 @@ export class BridgeService {
       }
       if (error instanceof AcpAutoApproveUnavailableError) {
         return { status: 409, body: { error: 'auto_approve_unavailable' } };
+      }
+      if (isAcpSessionInUseError(error)) {
+        return { status: 409, body: { error: 'session_in_use' } };
       }
       return { status: 503, body: { error: 'temporarily_unavailable' } };
     }

@@ -4,6 +4,7 @@ import {
   AcpAutoApproveUnavailableError,
   AcpBusyError,
   AcpNotRunningError,
+  AcpOperationError,
   type AcpLoadedSession,
   type AcpElicitationResponse,
   type AcpPendingElicitation,
@@ -15,6 +16,7 @@ import { MailboxAccessSameCreatorError, MailboxAccessUnavailableError, type BotM
 import type { DevinCreateOptions } from '../../bridge/src/devin-session-store';
 import { FixedWindowRateLimiter } from '../../bridge/src/rate-limit';
 import { InMemoryReplayGuard } from '../../bridge/src/replay';
+import { RecoverableSessionDiscoveryAdapter } from '../../bridge/src/runner';
 import { BridgeService, type SessionDiscoveryAdapter } from '../../bridge/src/service';
 import { signingPayload, type DeviceStore } from '../../bridge/src/security';
 import { SessionHandleRegistry } from '../../bridge/src/session-handles';
@@ -542,6 +544,71 @@ describe('authenticated Desktop Bridge service', () => {
     });
     expect(JSON.stringify(result)).not.toContain('raw-private-continuation-id');
   });
+
+  it.each(['supported', 'unsupported', 'history unavailable'] as const)(
+    'reads a locked Windows session and handles %s continuation',
+    async (scenario) => {
+      const windowsSessions = new RecoverableSessionDiscoveryAdapter();
+      const createContinuation = jest.fn(async () => {
+        if (scenario === 'unsupported') throw new Error('ACP does not support embedded context');
+        return 'raw-private-continuation-id';
+      });
+      Object.assign(adapter, { createContinuation });
+      windowsSessions.replace(adapter);
+      const loadSession = jest.fn(async () => adapter.loaded);
+      windowsSessions.setHistory({
+        start: async () => {},
+        stop: async () => {},
+        isSessionLoadSupported: () => true,
+        loadSession,
+      });
+      adapter.loadFailure = new AcpOperationError('session_in_use', 'session load', -32015);
+      const bridge = service({ platform: 'windows', sessions: windowsSessions });
+      const permissions: BridgePermission[] = [
+        'session:metadata:read',
+        'session:content:read',
+        'session:prompt:send',
+      ];
+      const listed = await bridge.handle(envelope('session.list', {}, permissions), context());
+      const handle = (listed.body as { sessions: Array<{ id: string }> }).sessions[0]?.id ?? '';
+
+      await expect(
+        bridge.handle(envelope('session.load', { sessionId: handle }, permissions), context()),
+      ).resolves.toMatchObject({ status: 200 });
+      expect(adapter.loadCalls).toBe(0);
+      if (scenario === 'history unavailable') {
+        loadSession.mockRejectedValueOnce(new Error('The reviewed store is unavailable'));
+      }
+      const body = { sessionId: handle, text: 'Continue.' };
+      const response = await bridge.handle(envelope('session.prompt', body, permissions), context());
+      if (scenario === 'supported') {
+        expect(response).toEqual({
+          status: 200,
+          body: { accepted: true, sessionId: expect.stringMatching(/^local_[A-Za-z0-9_-]{43}$/) },
+        });
+      } else {
+        expect(response).toEqual({ status: 409, body: { error: 'session_in_use' } });
+      }
+      expect(adapter.loadCalls).toBe(1);
+      expect(adapter.prompts).toEqual([]);
+      if (scenario === 'history unavailable') {
+        expect(createContinuation).not.toHaveBeenCalled();
+      } else {
+        expect(createContinuation).toHaveBeenCalledTimes(1);
+        expect(createContinuation).toHaveBeenCalledWith(
+          adapter.loaded.cwd,
+          expect.stringContaining('## Devin\n\nThe review is complete.'),
+          body.text,
+        );
+      }
+
+      adapter.loadFailure = null;
+      await expect(
+        bridge.handle(envelope('session.prompt', body, permissions), context()),
+      ).resolves.toEqual({ status: 200, body: { accepted: true } });
+      expect(adapter.prompts).toEqual([{ sessionId: adapter.loaded.sessionId, text: body.text }]);
+    },
+  );
 
   it('returns a minimized conflict when ACP is finishing the previous prompt', async () => {
     adapter.promptFailure = new AcpBusyError();

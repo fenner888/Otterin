@@ -612,6 +612,9 @@ describe('Computer session detail', () => {
     expect(promptErrorMessage(new ComputerBridgeError('Busy', 'busy'))).toBe(
       'Devin is finishing the previous turn. Try again in a moment.',
     );
+    expect(promptErrorMessage(new ComputerBridgeError('Locked', 'session_in_use'))).toBe(
+      'This session is open in another Devin client. Close it there, then try sending again.',
+    );
     expect(promptErrorMessage(new ComputerBridgeError('Revoked', 'authorization_failed'))).toBe(
       'This iPhone is no longer authorized. Re-pair this local device in Settings.',
     );

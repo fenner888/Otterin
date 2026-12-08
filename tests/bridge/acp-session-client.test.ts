@@ -967,6 +967,206 @@ if (request.method === 'initialize') {
     }
   });
 
+  it('releases an unused continuation when ACP does not offer bypass mode', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'devinx-acp-continuation-'));
+    temporaryDirectories.push(directory);
+    const logPath = join(directory, 'events.log');
+    const executablePath = fakeCli(`
+require('node:fs').appendFileSync(
+  ${JSON.stringify(logPath)},
+  request.method + ':' + (request.params?.sessionId ?? '') + '\\n',
+);
+let result = {};
+if (request.method === 'initialize') {
+  result = {
+    protocolVersion: 1,
+    agentCapabilities: { promptCapabilities: { embeddedContext: true }, sessionCapabilities: { close: {} } },
+  };
+} else if (request.method === 'session/new') {
+  result = {
+    sessionId: 'unused-continuation',
+    modes: { currentModeId: 'ask', availableModes: [{ id: 'ask', name: 'Ask' }] },
+  };
+}
+process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\\n');
+`);
+    const client = new AcpSessionClient({ executablePath, requestTimeoutMs: 1_000 });
+
+    try {
+      await client.start();
+      await expect(
+        client.createContinuation('/tmp/project', '# Prior history', 'Continue.', undefined, true),
+      ).rejects.toBeInstanceOf(AcpAutoApproveUnavailableError);
+      expect(readFileSync(logPath, 'utf8').trim().split('\n')).toEqual([
+        'initialize:',
+        'session/new:',
+        'session/close:unused-continuation',
+      ]);
+    } finally {
+      await client.stop();
+    }
+  });
+
+  it.each(['unsupported', 'success', 'timeout', 'invalid reply', 'retry later', 'pending load', 'pending create'])(
+    'releases the rejected continuation without interrupting other prompts (%s)',
+    async (close) => {
+      const directory = mkdtempSync(join(tmpdir(), 'devinx-acp-continuation-'));
+      temporaryDirectories.push(directory);
+      const logPath = join(directory, 'events.log');
+      const executablePath = fakeCli(`
+const close = ${JSON.stringify(close)};
+const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n');
+require('node:fs').appendFileSync(${JSON.stringify(logPath)}, request.method + ':' +
+  (request.params?.sessionId ?? '') + '\\n');
+if (request.method === 'initialize') {
+  send({ id: request.id, result: {
+    protocolVersion: 1,
+    agentCapabilities: {
+      loadSession: true,
+      sessionCapabilities: { list: {}, ...(close === 'unsupported' ? {} : { close: {} }) },
+      promptCapabilities: { embeddedContext: true },
+    },
+  } });
+} else if (request.method === 'session/list') {
+  if (globalThis.pendingSend && globalThis.pendingCloseId !== undefined) {
+    send({ id: globalThis.pendingCloseId, result: null });
+    globalThis.pendingCloseId = undefined;
+  } else if (globalThis.pendingSend) {
+    send(globalThis.pendingSend);
+    globalThis.pendingSend = undefined;
+  }
+  if (globalThis.otherPromptId !== undefined) {
+    send({ method: 'session/update', params: { sessionId: 'other-session',
+      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Completed.' } }
+    } });
+  }
+  send({ id: request.id, result: { sessions: ['other-session', 'third-session']
+    .map((sessionId) => ({ sessionId, cwd: '/tmp/project' })) } });
+} else if (request.method === 'session/load') {
+  const response = { id: request.id, result: null };
+  if (close === 'pending load' && request.params.sessionId === 'third-session') globalThis.pendingSend = response;
+  else send(response);
+} else if (request.method === 'session/new') {
+  if (close === 'pending create' && globalThis.continuationId !== undefined) {
+    globalThis.pendingSend = { id: request.id, result: { sessionId: 'third-session' } };
+  } else {
+    globalThis.continuationId = request.id;
+  }
+} else if (request.method === 'session/prompt' && request.params.sessionId === 'other-session') {
+  globalThis.otherPromptId = request.id;
+  send({ id: globalThis.continuationId, result: {
+    sessionId: 'unused-continuation',
+    modes: { currentModeId: 'ask', availableModes: [{ id: 'ask', name: 'Ask' }] },
+  } });
+} else if (request.method === 'session/prompt' && request.params.sessionId === 'third-session') {
+  globalThis.thirdPromptId = request.id;
+  if (close === 'retry later') send({ id: globalThis.pendingCloseId, result: null });
+} else if (request.method === 'session/cancel') {
+  const third = request.params.sessionId === 'third-session';
+  const id = third ? globalThis.thirdPromptId : globalThis.otherPromptId;
+  if (!third) globalThis.otherPromptId = undefined;
+  if (close === 'invalid reply') send({ id, error: { code: -32603, message: 'Prompt failed' } });
+  else send({ id, result: { stopReason: 'cancelled' } });
+} else if (request.method === 'session/close') {
+  if (request.params.sessionId !== 'unused-continuation') {
+    send({ id: request.id, result: {} });
+  } else {
+    const attempt = globalThis.closeAttempt = (globalThis.closeAttempt ?? 0) + 1;
+    const hold = ['retry later', 'pending load', 'pending create'].includes(close);
+    if (hold && attempt === 2) globalThis.pendingCloseId = request.id;
+    else if (close === 'success' || (close === 'retry later' ? attempt === 3 : attempt === 2)) {
+      send({ id: request.id, result: {} });
+    } else if (close !== 'timeout') {
+      send({ id: request.id, result: null });
+    }
+  }
+}
+`);
+      const client = new AcpSessionClient({ executablePath, requestTimeoutMs: 1_000 });
+      const readEvents = () => readFileSync(logPath, 'utf8').trim().split('\n');
+      async function waitForEvent(event: string, count: number) {
+        for (let attempt = 0; attempt < 100; attempt += 1) {
+          if (readEvents().filter((entry) => entry === event).length >= count) return;
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        expect(readEvents().filter((entry) => entry === event)).toHaveLength(count);
+      }
+
+      try {
+        await client.start();
+        await client.listSessions();
+        const continuation = client.createContinuation(
+          '/tmp/project', '# Prior history', 'Continue.', undefined, true,
+        );
+        const otherPrompt = async () => {
+          await client.loadSession('other-session');
+          await client.promptSession('other-session', 'Finish this work.');
+        };
+        await Promise.all([
+          expect(continuation).rejects.toBeInstanceOf(AcpAutoApproveUnavailableError),
+          otherPrompt(),
+        ]);
+        expect(client.getActiveTurnSnapshot('other-session')).not.toBeNull();
+        const events = readEvents();
+        expect(events.filter((event) => event === 'initialize:')).toHaveLength(1);
+        expect(events.filter((event) => event.startsWith('session/prompt:'))).toEqual([
+          'session/prompt:other-session',
+        ]);
+        expect(events.filter((event) => event.startsWith('session/close:'))).toEqual(
+          close === 'unsupported' ? [] : ['session/close:unused-continuation'],
+        );
+        await client.listSessions();
+        expect(client.getSessionTurn('other-session')?.reply).toBe('Completed.');
+
+        client.cancelSession('other-session');
+        if (close === 'unsupported') {
+          await client.listSessions();
+          expect(client.getActiveTurnSnapshot('other-session')).toBeNull();
+          expect(readEvents().filter((entry) => entry === 'initialize:')).toHaveLength(1);
+        } else if (close === 'success') {
+          await waitForEvent('session/close:other-session', 1);
+          expect(readEvents().filter((entry) => entry === 'session/close:unused-continuation')).toHaveLength(1);
+        } else {
+          await waitForEvent('session/close:unused-continuation', 2);
+          const afterOtherPrompt = readEvents();
+          expect(afterOtherPrompt.lastIndexOf('session/close:unused-continuation')).toBeGreaterThan(
+            afterOtherPrompt.indexOf('session/close:other-session'),
+          );
+          if (close === 'retry later') {
+            await client.loadSession('third-session');
+            await client.promptSession('third-session', 'Do not interrupt.');
+            await client.listSessions();
+            expect(client.getActiveTurnSnapshot('third-session')).not.toBeNull();
+            client.cancelSession('third-session');
+            await waitForEvent('session/close:unused-continuation', 3);
+          } else if (close === 'pending load' || close === 'pending create') {
+            const sendThirdPrompt = async () => {
+              if (close === 'pending create') {
+                return client.createSession('/tmp/project', null, 'Do not interrupt.');
+              }
+              await client.loadSession('third-session');
+              await client.promptSession('third-session', 'Do not interrupt.');
+              return 'third-session';
+            };
+            const failCloseThenFinishPendingSend = async () => {
+              await client.listSessions();
+              await client.listSessions();
+            };
+            await Promise.all([
+              expect(sendThirdPrompt()).resolves.toBe('third-session'),
+              failCloseThenFinishPendingSend(),
+            ]);
+            await waitForEvent('session/prompt:third-session', 1);
+            expect(client.getActiveTurnSnapshot('third-session')).not.toBeNull();
+          }
+          expect(readEvents().filter((entry) => entry === 'initialize:')).toHaveLength(1);
+        }
+      } finally {
+        await client.stop();
+      }
+    },
+  );
+
   it('creates a local session, applies an offered model, then starts the prompt', async () => {
     const executablePath = fakeCli(`
 if (request.method === 'initialize') {
