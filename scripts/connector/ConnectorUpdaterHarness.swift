@@ -72,6 +72,7 @@ struct ConnectorUpdaterHarness {
         }
         precondition(location() == .inPlace)
         if geteuid() != 0 {
+            try checkSharedDeleteACL(source: source, shared: shared, account: account)
             precondition(chmod(shared.path, 0o555) == 0)
             defer { precondition(chmod(shared.path, 0o755) == 0) }
             precondition(location() == .personal)
@@ -99,6 +100,22 @@ struct ConnectorUpdaterHarness {
 
         try checkInterruptedInstallCleanup()
         print("PASS install preflight, personal copy policy, interruption cleanup and login-item target")
+    }
+
+    static func checkSharedDeleteACL(source: URL, shared: URL, account: URL) throws {
+        func setACL(_ arguments: [String]) throws {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/chmod")
+            process.arguments = arguments + [source.path]
+            try process.run()
+            process.waitUntilExit()
+            precondition(process.terminationStatus == 0)
+        }
+
+        try setACL(["+a", "user:\(NSUserName()) deny delete"])
+        defer { try? setACL(["-N"]) }
+        precondition(access(shared.path, W_OK | X_OK) == 0 && access(source.path, W_OK | X_OK) == 0)
+        precondition(ConnectorUpdater.preflight(source: source, sharedDirectory: shared, accountDirectory: account) == .personal)
     }
 
     static func checkInterruptedInstallCleanup() throws {

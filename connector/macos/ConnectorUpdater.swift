@@ -344,6 +344,7 @@ enum ConnectorUpdater {
     private static func canReplace(_ url: URL) -> Bool {
         let parent = url.deletingLastPathComponent()
         guard isWritableDirectory(url), isWritableDirectory(parent),
+            access(url.path, _DELETE_OK) == 0,
             let entry = fileStatus(url), let folder = fileStatus(parent),
             entry.st_dev == folder.st_dev
         else { return false }
