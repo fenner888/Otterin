@@ -393,9 +393,14 @@ enum ConnectorUpdater {
         return isNewer(candidate, than: current) || (candidate == current && personal && !currentPersonal)
     }
 
-    static func isVolumeLaunch(_ url: URL) -> Bool {
+    static func isVolumeLaunch(
+        _ url: URL,
+        isReadOnlyVolume: (URL) -> Bool = {
+            (try? $0.resourceValues(forKeys: [.volumeIsReadOnlyKey]).volumeIsReadOnly) == true
+        }
+    ) -> Bool {
         let app = url.standardizedFileURL
-        if app.path.hasPrefix("/Volumes/") { return true }
+        if app.path.hasPrefix("/Volumes/") { return isReadOnlyVolume(app) }
         let volume = app.deletingLastPathComponent()
         let container = volume.deletingLastPathComponent()
         return volume.lastPathComponent == "d" && UUID(uuidString: container.lastPathComponent) != nil

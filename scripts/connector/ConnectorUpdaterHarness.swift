@@ -137,7 +137,10 @@ struct ConnectorUpdaterHarness {
     static func checkLaunchPolicy() {
         precondition(ConnectorUpdater.isCurrentUserProcess(getpid()))
         precondition(!ConnectorUpdater.isCurrentUserProcess(Int32.max))
-        precondition(ConnectorUpdater.isVolumeLaunch(URL(fileURLWithPath: "/Volumes/Connector/Otterin Connector.app")))
+        let installer = URL(fileURLWithPath: "/Volumes/Connector/Otterin Connector.app")
+        let externalInstall = URL(fileURLWithPath: "/Volumes/Work SSD/Applications/Otterin Connector.app")
+        precondition(ConnectorUpdater.isVolumeLaunch(installer, isReadOnlyVolume: { $0 == installer }))
+        precondition(!ConnectorUpdater.isVolumeLaunch(externalInstall, isReadOnlyVolume: { $0 == installer }))
         precondition(ConnectorUpdater.isVolumeLaunch(URL(fileURLWithPath:
             "/private/var/folders/test/AppTranslocation/\(UUID().uuidString)/d/Otterin Connector.app")))
         precondition(!ConnectorUpdater.isVolumeLaunch(URL(fileURLWithPath: "/Applications/Otterin Connector.app")))
