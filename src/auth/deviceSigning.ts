@@ -68,6 +68,7 @@ const nativePinnedResponseSchema = z
       z.literal(200),
       z.literal(202),
       z.literal(400),
+      z.literal(403),
       z.literal(404),
       z.literal(409),
       z.literal(429),
@@ -216,7 +217,7 @@ export async function deleteAllDeviceIdentities(): Promise<void> {
 }
 
 export interface PinnedBridgeResponse {
-  status: 200 | 202 | 400 | 404 | 409 | 429 | 503;
+  status: z.infer<typeof nativePinnedResponseSchema.shape.status>;
   body: Record<string, unknown>;
 }
 
@@ -312,9 +313,10 @@ export async function postTailnetBridgeJson(
       redirect: 'error',
       signal: controller.signal,
     });
+    const status = nativePinnedResponseSchema.shape.status.safeParse(response.status);
     if (
       (response.url !== '' && response.url !== requestUrl) ||
-      ![200, 202, 400, 404, 409, 429, 503].includes(response.status)
+      !status.success
     ) {
       throw new Error('Bridge returned an invalid response');
     }
@@ -332,7 +334,7 @@ export async function postTailnetBridgeJson(
     }
     const body: unknown = JSON.parse(text);
     return {
-      status: nativePinnedResponseSchema.shape.status.parse(response.status),
+      status: status.data,
       body: z.record(z.string(), z.unknown()).parse(body),
     };
   } finally {
