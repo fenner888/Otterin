@@ -2,7 +2,7 @@
 
 This phase extends [Local-only Otterin](041-local-only-otterin.md) without
 changing Local session discovery, pairing, or onboarding when Cloud access is
-off. The Bots menu entry is independent of this opt-in; see
+off. **Settings → Bot mailbox** is available independently of this opt-in; see
 [the Bot mailbox journeys](063-bot-mailbox.md#iphone-journeys).
 
 - In Settings → Connections, turn on **Cloud access** by adding a Devin

@@ -1184,7 +1184,10 @@ async function requestMobileBotMailbox(bridgeId: string, command: MailboxMobileR
     return (await requestComputer(credential, 'bot.mailbox.mobile', command)).body;
   } catch (cause) {
     if (cause instanceof ComputerBridgeError && cause.code === 'invalid_request') {
-      throw new ComputerBridgeError('Update Connector to use Bots.', 'unsupported_method');
+      throw new ComputerBridgeError(
+        'Update Connector on the computer, then try again in Settings → Bot mailbox.',
+        'unsupported_method',
+      );
     }
     throw cause;
   }

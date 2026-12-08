@@ -8,7 +8,7 @@ export function mailboxReadError(cause: unknown): string {
       case 'permission_denied':
         return 'Start sessions is not allowed for this iPhone. Check its permissions in Connector on the computer.';
       case 'unsupported_method':
-        return 'Update Connector on the computer to use Bots.';
+        return 'Update Connector on the computer, then try again in Settings → Bot mailbox.';
       case 'not_paired':
         return 'This computer is no longer paired. Choose a paired computer.';
       case 'unavailable':
