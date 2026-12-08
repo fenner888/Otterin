@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import type { EffectCallback, ReactNode } from 'react';
+import { Clipboard } from 'react-native';
 
 import { ComputerBridgeError, readBotMailbox, readBotWorkspaceStatus, requestBotWorkspaceStatus } from '@auth/computerBridge';
 import type { BotMailboxRead } from '@auth/computerBridge';
@@ -147,4 +148,61 @@ it('keeps a permission-denied request inactive until a new read confirms access'
   fireEvent.press(refresh());
   expect(await screen.findByText(/^Approved/)).toBeTruthy();
   expect(check()).toBeEnabled();
+});
+
+it('copies the first-use message and follows check-in through approval without manual refresh', async () => {
+  jest.useFakeTimers();
+  const copied = jest.spyOn(Clipboard, 'setString').mockImplementation(() => {});
+  try {
+    mockConnections.mockReturnValue({ computers: [mac], isLoading: false });
+    const approved = approvedMailbox();
+    const empty = { ...approved, mailbox: { ...approved.mailbox, grants: [] } };
+    jest.mocked(readBotMailbox).mockResolvedValue(empty);
+    const screen = screenForBots();
+    fireEvent.press(await screen.findByRole('button', { name: 'Connect a bot' }));
+    expect(copied).toHaveBeenCalledWith(expect.stringContaining(empty.mailbox.tag));
+    expect(screen.getByText(/Paste it into your bot’s chat/)).toBeTruthy();
+    expect(screen.queryByText(/Mailbox tag:/)).toBeNull();
+
+    jest.mocked(readBotMailbox).mockResolvedValue({ ...empty, mailbox: {
+      ...empty.mailbox, accessRequests: [{
+        id: 'a'.repeat(64), name: 'Frankie', nameFromBot: true, expiresAt: Date.now() + 60_000,
+      }],
+    } });
+    await act(async () => jest.advanceTimersByTime(5000));
+    expect(await screen.findByText('Frankie · Pending approval')).toBeTruthy();
+    expect(screen.getByText(/Otterin Connector → Bot access/)).toBeTruthy();
+    jest.mocked(readBotMailbox).mockResolvedValue(approved);
+    await act(async () => jest.advanceTimersByTime(5000));
+    expect(await screen.findByRole('button', { name: 'Frankie' })).toBeTruthy();
+    const reads = jest.mocked(readBotMailbox).mock.calls.length;
+    await act(async () => jest.advanceTimersByTime(15_000));
+    expect(readBotMailbox).toHaveBeenCalledTimes(reads);
+    expect(requestBotWorkspaceStatus).not.toHaveBeenCalled();
+  } finally {
+    copied.mockRestore();
+    jest.useRealTimers();
+  }
+});
+
+it('stops watching an empty mailbox at five minutes and offers a retry', async () => {
+  jest.useFakeTimers();
+  try {
+    mockConnections.mockReturnValue({ computers: [mac], isLoading: false });
+    const empty = approvedMailbox();
+    empty.mailbox.grants = [];
+    jest.mocked(readBotMailbox).mockResolvedValue(empty);
+    const screen = screenForBots();
+    await screen.findByRole('button', { name: 'Connect a bot' });
+    await act(async () => jest.advanceTimersByTime(300_000));
+    const retry = await screen.findByRole('button', { name: 'Check again' });
+    const reads = jest.mocked(readBotMailbox).mock.calls.length;
+    await act(async () => jest.advanceTimersByTime(10_000));
+    expect(readBotMailbox).toHaveBeenCalledTimes(reads);
+    jest.mocked(readBotMailbox).mockResolvedValue(approvedMailbox());
+    fireEvent.press(retry);
+    expect(await screen.findByRole('button', { name: 'Frankie' })).toBeTruthy();
+  } finally {
+    jest.useRealTimers();
+  }
 });

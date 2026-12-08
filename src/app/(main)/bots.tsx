@@ -191,6 +191,43 @@ function MailboxJourney({ mailbox, bridgeId, refreshing }: {
     return () => clearTimeout(timer);
   }, [mailbox, now]);
 
+  const hasActiveGrant = grants.some(({ inactive }) => !inactive);
+  const waitingFor = !mailbox?.configured ? undefined
+    : pending.length ? 'approval'
+    : !hasActiveGrant ? 'check-in' : undefined;
+  const [watchStarted, setWatchStarted] = useState<number>();
+  const [watchEnded, setWatchEnded] = useState(false);
+
+  useFocusEffect(useCallback(() => {
+    setWatchEnded(false);
+    if (!waitingFor) return;
+    const started = waitingFor === 'check-in' && watchStarted ? watchStarted : Date.now();
+    const deadline = started + 5 * 60_000;
+    const timer = setInterval(() => {
+      if (Date.now() >= deadline) {
+        clearInterval(timer);
+        setWatchEnded(true);
+        return;
+      }
+      if (AppState.currentState === 'background' || AppState.currentState === 'inactive') return;
+      queryClient.refetchQueries(
+        { queryKey: botMailboxQuery(bridgeId).queryKey, exact: true, type: 'active' },
+        { cancelRefetch: false },
+      );
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [bridgeId, queryClient, waitingFor, watchStarted]));
+
+  function connectBot() {
+    if (!mailbox?.configured) return;
+    Clipboard.setString(
+      `In a dedicated Devin session tagged ${mailbox.tag}, post this as a Devin-authored message with your Bot ID and display name:\n` +
+      'OTTERIN_MAILBOX_V1 {"action":"hello","botId":"bot-YOUR-ID","name":"Your name"}',
+    );
+    setCopied(true);
+    setWatchStarted(Date.now());
+  }
+
   const workspace = mailbox?.workspaces[0]?.name;
   return (
     <>
@@ -218,27 +255,41 @@ function MailboxJourney({ mailbox, bridgeId, refreshing }: {
           <Text className="text-text-mid text-text14">
             {mailbox.phoneManagement
               ? 'Review in iPhone Settings → Bot mailbox, or on the computer in Connector.'
-              : 'The owner can review and approve this request in Connector on the computer.'}
+              : 'On this computer, open Otterin Connector → Bot access. Review the workspace and permissions, then choose Allow.'}
           </Text>
         </View>
       ))}
-      {mailbox?.configured && !grants.some(({ inactive }) => !inactive) && !pending.length && (
-        <Text className="text-text-mid text-text14">
-          No active grants. In Devin, ask your Bot to check in using the instructions under Advanced.
-          If an earlier grant expired or was removed, review access in Connector on the computer.
+      {waitingFor === 'check-in' && (
+        <>
+          <Text className="text-text-hi text-text16">Connect your bot to this computer</Text>
+          <Text className="text-text-mid text-text14">
+            {copied
+              ? 'Message copied. Paste it into your bot’s chat in Devin and send it. Its request will appear here for approval.'
+              : 'Tap Connect a bot to copy a message. Send it to your bot in Devin so it can ask for access.'}
+          </Text>
+          <CloudSessionButton label={copied ? 'Copy message again' : 'Connect a bot'} onPress={connectBot} />
+        </>
+      )}
+      {waitingFor && (
+        <Text accessibilityLiveRegion="polite" className="text-text-mid text-text14">
+          {watchEnded
+            ? 'Automatic checks ended. Check again when you’re ready.'
+            : waitingFor === 'approval'
+              ? 'Waiting for approval. Your bot will appear here when approved.'
+              : 'Watching for a check-in from Devin.'}
         </Text>
+      )}
+      {waitingFor && watchEnded && (
+        <CloudSessionButton label="Check again" onPress={() => {
+          setWatchStarted(Date.now());
+          queryClient.refetchQueries({ queryKey: botMailboxQuery(bridgeId).queryKey, exact: true }, { cancelRefetch: false });
+        }} />
       )}
       {mailbox?.configured && <CloudSessionButton label={advanced ? 'Hide Advanced' : 'Advanced'} onPress={() => setAdvanced(!advanced)} />}
       {mailbox?.configured && advanced && (
         <>
           <Text selectable className="text-text-mid text-text12">Mailbox tag: {mailbox.tag}</Text>
-          <CloudSessionButton label={copied ? 'Instructions copied' : 'Copy Bot check-in instructions'} onPress={() => {
-            Clipboard.setString(
-              `In a dedicated Devin session tagged ${mailbox.tag}, post this as a Devin-authored message with your Bot ID and display name:\n` +
-              'OTTERIN_MAILBOX_V1 {"action":"hello","botId":"bot-YOUR-ID","name":"Your name"}',
-            );
-            setCopied(true);
-          }} />
+          {waitingFor !== 'check-in' && <CloudSessionButton label="Copy Bot check-in instructions" onPress={connectBot} />}
         </>
       )}
     </>
