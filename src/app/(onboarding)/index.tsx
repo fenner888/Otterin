@@ -76,6 +76,14 @@ export default function WelcomeScreen() {
             <Text className="text-text-always-white text-text16 font-semibold">Get started</Text>
           </Pressable>
 
+          <Pressable
+            className="min-h-11 items-center justify-center"
+            onPress={() => router.push('/(main)/settings')}
+            accessibilityRole="button"
+          >
+            <Text className="text-brand-text text-text14">Settings</Text>
+          </Pressable>
+
           <CloudAccessSettings signOutOnly />
 
           <Text className="text-text-low text-text11 text-center leading-4 mt-4 px-3">

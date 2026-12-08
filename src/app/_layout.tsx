@@ -53,10 +53,11 @@ const queryClient = new QueryClient({
 /** Initial route — declarative redirect based on auth state. */
 function InitialRoute() {
   const { isConfigured, isLoading } = useConnections();
-  const segments = Array.from(useSegments());
+  const [group, screen] = Array.from(useSegments());
 
-  const inOnboarding = segments[0] === '(onboarding)';
-  if (segments[0] === 'cloud' || (segments[0] === '(main)' && segments[1] === 'bots')) return null;
+  const inOnboarding = group === '(onboarding)';
+  if (group === 'cloud' || (group === '(main)' &&
+    (screen === 'bots' || screen === 'settings' || screen === 'privacy'))) return null;
 
   // Wait for the Keychain check before redirecting — otherwise every
   // authenticated cold start flashes the onboarding screen.

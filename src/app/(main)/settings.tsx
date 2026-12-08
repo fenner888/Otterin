@@ -73,7 +73,10 @@ export default function SettingsScreen() {
       <View className="flex-row items-center px-4 pt-2 pb-4">
         <Pressable
           className="w-9 h-9 rounded-full bg-tint-secondary items-center justify-center mr-3"
-          onPress={() => router.back()}
+          onPress={() => {
+            if (router.canGoBack()) router.back();
+            else router.replace(hasComputerConnection ? '/(main)' : '/(onboarding)');
+          }}
           hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
           accessibilityRole="button"
           accessibilityLabel="Go back"
@@ -88,7 +91,7 @@ export default function SettingsScreen() {
         <View className="bg-surface1 rounded-card border border-border-subtle overflow-hidden mb-6">
           <Pressable
             className="flex-row items-center px-4 py-3"
-            onPress={() => router.push('/(main)/computer')}
+            onPress={() => router.push(hasComputerConnection ? '/(main)/computer' : '/(onboarding)/computer')}
             accessibilityRole="button"
             accessibilityLabel="Local devices"
           >
@@ -117,7 +120,7 @@ export default function SettingsScreen() {
             </View>
           )}
           <CloudAccessSettings />
-          {computers.length > 0 && <BotMailboxSettings computers={computers} />}
+          <BotMailboxSettings computers={computers} />
         </View>
 
         <Text className="text-text-low text-text12 font-medium uppercase mb-2">Appearance</Text>

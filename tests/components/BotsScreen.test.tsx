@@ -62,6 +62,26 @@ beforeEach(async () => {
 
 const botUrl = 'https://app.devin.ai/org/test-team/bots/123';
 
+it('shows an existing saved shortcut without pairing or requesting workspace access', async () => {
+  mockConnections.mockReturnValue({ computers: [], isLoading: false });
+  const saved = JSON.stringify({ 'bot-123': { url: botUrl, name: 'Frankie' } });
+  await AsyncStorage.setItem(DEVIN_BOT_LINKS_KEY, saved);
+  const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+  try {
+    const screen = screenForBots();
+
+    fireEvent.press(await screen.findByRole('button', { name: 'Open Frankie in Devin' }));
+
+    expect(open).toHaveBeenCalledWith(botUrl);
+    expect(await AsyncStorage.getItem(DEVIN_BOT_LINKS_KEY)).toBe(saved);
+    expect(screen.queryByRole('button', { name: 'Check workspace status' })).toBeNull();
+    expect(readBotMailbox).not.toHaveBeenCalled();
+    expect(requestBotWorkspaceStatus).not.toHaveBeenCalled();
+  } finally {
+    open.mockRestore();
+  }
+});
+
 it('saves and reopens a user-provided Bot link for a returning unpaired iPhone without using Connector', async () => {
   mockConnections.mockReturnValue({ computers: [], isLoading: false });
   const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
@@ -164,13 +184,33 @@ it.each([
 it('offers pairing as the next step before prerequisites exist', async () => {
   mockConnections.mockReturnValue({ computers: [], isLoading: false });
   const screen = screenForBots();
-  expect(screen.getByText(/First, pair this iPhone/)).toBeTruthy();
+  expect(screen.getByText(/To check workspace status, first pair this iPhone/)).toBeTruthy();
   await screen.findByRole('button', { name: 'Add a Devin Bot link' });
   fireEvent.press(screen.getByRole('button', { name: 'Pair a computer' }));
   expect(mockPush).toHaveBeenCalledWith({
     pathname: '/(onboarding)/computer', params: { returnTo: 'bots' },
   });
   expect(readBotMailbox).not.toHaveBeenCalled();
+});
+
+it.each(['no read-status scope', 'expired'] as const)('does not request status with a grant that has %s', async (restriction) => {
+  mockConnections.mockReturnValue({ computers: [mac], isLoading: false });
+  const approved = approvedMailbox();
+  const grant = approved.mailbox.grants[0]!;
+  if (restriction === 'expired') grant.expiresAt = Date.now() - 1;
+  else grant.status = false;
+  jest.mocked(readBotMailbox).mockResolvedValue(approved);
+  const screen = screenForBots();
+
+  fireEvent.press(await screen.findByRole('button', { name: 'Frankie' }));
+  const check = screen.queryByRole('button', { name: 'Check workspace status' });
+  if (restriction === 'expired') {
+    expect(check).toBeDisabled();
+    if (check) fireEvent.press(check);
+  } else {
+    expect(check).toBeNull();
+  }
+  expect(requestBotWorkspaceStatus).not.toHaveBeenCalled();
 });
 
 it('discovers Frankie without mappings and displays the result from the selected Connector nonce', async () => {
