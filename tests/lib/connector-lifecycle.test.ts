@@ -15,6 +15,25 @@ const updaterSourcePath = resolve(__dirname, '../../connector/macos/ConnectorUpd
 const updaterSource = readFileSync(updaterSourcePath, 'utf8');
 
 describe('macOS Connector lifecycle', () => {
+  it('installs native first-responder Edit commands without changing the Bot access fields', () => {
+    expect(connectorSource).toMatch(/func applicationDidFinishLaunching[^\n]*\{\s*installMainMenu\(\)/);
+    expect(connectorSource).toContain('let editMenu = NSMenu(title: "Edit")');
+    expect(connectorSource).toContain('application.mainMenu = mainMenu');
+    expect(connectorSource).toContain('action: NSSelectorFromString(selector)');
+    expect(connectorSource).toContain('item.target = nil');
+    expect(connectorSource).toContain('modifiers: NSEvent.ModifierFlags = .command');
+    expect(connectorSource).toContain('item.keyEquivalentModifierMask = modifiers');
+    for (const [title, selector, key] of [
+      ['Undo', 'undo:', 'z'], ['Cut', 'cut:', 'x'], ['Copy', 'copy:', 'c'],
+      ['Paste', 'paste:', 'v'], ['Select All', 'selectAll:', 'a'],
+    ]) {
+      expect(connectorSource).toContain(`addEditItem("${title}", "${selector}", "${key}")`);
+    }
+    expect(connectorSource).toContain('addEditItem("Redo", "redo:", "z", modifiers: [.command, .shift])');
+    expect(connectorSource).toContain('SecureField("Devin personal access token", text: $pat)');
+    expect(connectorSource).toContain('TextField("Bot ID", text: $botId)');
+  });
+
   it('displays the grant validation error and gates Save as well as IPC submission', () => {
     expect(connectorSource).toContain('Bot ID must start with bot-');
     expect(connectorSource).toMatch(
