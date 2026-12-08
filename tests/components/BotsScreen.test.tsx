@@ -169,11 +169,11 @@ it('copies the first-use message and follows check-in through approval without m
         id: 'a'.repeat(64), name: 'Frankie', nameFromBot: true, expiresAt: Date.now() + 60_000,
       }],
     } });
-    await act(async () => jest.advanceTimersByTime(5000));
+    await act(async () => jest.advanceTimersByTime(10_000));
     expect(await screen.findByText('Frankie · Pending approval')).toBeTruthy();
     expect(screen.getByText(/Otterin Connector → Bot access/)).toBeTruthy();
     jest.mocked(readBotMailbox).mockResolvedValue(approved);
-    await act(async () => jest.advanceTimersByTime(5000));
+    await act(async () => jest.advanceTimersByTime(10_000));
     expect(await screen.findByRole('button', { name: 'Frankie' })).toBeTruthy();
     const reads = jest.mocked(readBotMailbox).mock.calls.length;
     await act(async () => jest.advanceTimersByTime(15_000));
@@ -181,6 +181,36 @@ it('copies the first-use message and follows check-in through approval without m
     expect(requestBotWorkspaceStatus).not.toHaveBeenCalled();
   } finally {
     copied.mockRestore();
+    jest.useRealTimers();
+  }
+});
+
+it('keeps watching the last mailbox state after 429 and resumes after a full rate window', async () => {
+  jest.useFakeTimers();
+  try {
+    mockConnections.mockReturnValue({ computers: [mac], isLoading: false });
+    const approved = approvedMailbox();
+    const empty = { ...approved, mailbox: { ...approved.mailbox, grants: [] } };
+    jest.mocked(readBotMailbox).mockResolvedValue(empty);
+    const screen = screenForBots();
+    await screen.findByRole('button', { name: 'Connect a bot' });
+    const read = jest.mocked(readBotMailbox);
+    read.mockClear().mockRejectedValueOnce(new ComputerBridgeError('Limited', 'rate_limited'));
+    await act(async () => jest.advanceTimersByTime(5000));
+    expect(read).not.toHaveBeenCalled();
+    await act(async () => jest.advanceTimersByTime(5000));
+    expect(await screen.findByText(/Connector is busy/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Connect a bot' })).toBeTruthy();
+    expect(read).toHaveBeenCalledTimes(1);
+
+    read.mockResolvedValue(approvedMailbox());
+    await act(async () => jest.advanceTimersByTime(59_000));
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/Watching for a check-in/)).toBeTruthy();
+    await act(async () => jest.advanceTimersByTime(1000));
+    expect(await screen.findByRole('button', { name: 'Frankie' })).toBeTruthy();
+    expect(read).toHaveBeenCalledTimes(2);
+  } finally {
     jest.useRealTimers();
   }
 });

@@ -14,6 +14,12 @@ import type { MailboxMobileState, MailboxStatusFailure, MailboxStatusResult } fr
 type Grant = MailboxMobileState['grants'][number];
 type VerifiedStatus = Extract<MailboxStatusResult, { checkedAt: number }>;
 type GrantFailure = 'expired' | 'revoked' | 'out_of_scope' | 'denied' | 'authorization_failed';
+const mailboxPollIntervalMs = 10_000;
+const mailboxRateLimitBackoffMs = 60_000;
+
+function isMailboxRateLimited(error: unknown): boolean {
+  return error instanceof ComputerBridgeError && error.code === 'rate_limited';
+}
 
 const statusFailure: Record<MailboxStatusFailure | 'authorization_failed', string> = {
   not_checked_in: 'Connector could not verify this Bot’s dedicated session. Ask the Bot in Devin to check its mailbox session.',
@@ -203,18 +209,23 @@ function MailboxJourney({ mailbox, bridgeId, refreshing }: {
     if (!waitingFor) return;
     const started = waitingFor === 'check-in' && watchStarted ? watchStarted : Date.now();
     const deadline = started + 5 * 60_000;
+    const queryKey = botMailboxQuery(bridgeId).queryKey;
     const timer = setInterval(() => {
-      if (Date.now() >= deadline) {
+      const currentTime = Date.now();
+      const query = queryClient.getQueryState(queryKey);
+      const rateLimitedAt = query && isMailboxRateLimited(query.error) ? query.errorUpdatedAt : undefined;
+      if (currentTime >= deadline && (rateLimitedAt === undefined || rateLimitedAt >= deadline)) {
         clearInterval(timer);
         setWatchEnded(true);
         return;
       }
+      if (rateLimitedAt !== undefined && currentTime < rateLimitedAt + mailboxRateLimitBackoffMs) return;
       if (AppState.currentState === 'background' || AppState.currentState === 'inactive') return;
       queryClient.refetchQueries(
-        { queryKey: botMailboxQuery(bridgeId).queryKey, exact: true, type: 'active' },
+        { queryKey, exact: true, type: 'active' },
         { cancelRefetch: false },
       );
-    }, 5000);
+    }, mailboxPollIntervalMs);
     return () => clearInterval(timer);
   }, [bridgeId, queryClient, waitingFor, watchStarted]));
 
@@ -336,7 +347,11 @@ export default function BotsScreen() {
               {query.isPending && <Text className="text-text-mid text-text14">Checking Connector…</Text>}
               {query.error && <Text accessibilityRole="alert" className="text-failed text-text14">{mailboxReadError(query.error)}</Text>}
               {query.data?.kind === 'modern' && (
-                <MailboxJourney mailbox={query.error ? undefined : query.data.mailbox} bridgeId={bridgeId} refreshing={query.isFetching} />
+                <MailboxJourney
+                  mailbox={query.error && !isMailboxRateLimited(query.error) ? undefined : query.data.mailbox}
+                  bridgeId={bridgeId}
+                  refreshing={query.isFetching}
+                />
               )}
               <CloudSessionButton label={`Refresh ${computerName}`} disabled={query.isFetching} onPress={() => query.refetch()} />
             </View>
