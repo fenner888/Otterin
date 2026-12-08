@@ -828,6 +828,7 @@ interface ActiveTurn {
 
 interface PendingRequest {
   operation: string;
+  abortOnFailure: boolean;
   schema: ZodType<unknown>;
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
@@ -1764,9 +1765,7 @@ export class AcpSessionClient {
       return created.sessionId;
     } catch (error) {
       if (createdSessionId !== undefined) {
-        await this.releaseSessionOwnership(createdSessionId).catch(() =>
-          this.stop().catch(() => {}),
-        );
+        await this.releaseSessionOwnership(createdSessionId).catch(() => {});
       }
       throw error;
     } finally {
@@ -1842,15 +1841,17 @@ export class AcpSessionClient {
           { sessionId },
           closeSessionResultSchema,
           'session close',
+          { abortOnFailure: false },
         );
         this.loadedSessions.delete(sessionId);
         this.sessionModelSelectors.delete(sessionId);
         this.sessionModes.delete(sessionId);
         return;
       } catch {
-        // A declared but failed close must not leave a Connector-owned lock behind.
+        // Idle agents can still release ownership by restarting.
       }
     }
+    if (this.activePromptSessionId) return;
     const listedSessions = [...this.listedSessions.entries()];
     const lastLoadedMessages = [...this.lastLoadedMessages.entries()].map(
       ([id, messages]) => [id, messages.map((message) => ({ ...message }))] as const,
@@ -2003,7 +2004,7 @@ export class AcpSessionClient {
       { sessionId, prompt },
       promptResponseSchema,
       'session prompt',
-      this.options.promptTimeoutMs,
+      { timeoutMs: this.options.promptTimeoutMs },
     ).then(
       () => this.finishPrompt(sessionId),
       () => this.finishPrompt(sessionId),
@@ -2033,7 +2034,7 @@ export class AcpSessionClient {
     // Keep the turn snapshot readable until the next prompt or a stop() so the
     // phone can still render the completed turn right after end_turn.
     this.activeTurn?.activity.finishTurn();
-    await this.releaseSessionOwnership(sessionId).catch(() => this.stop().catch(() => {}));
+    await this.releaseSessionOwnership(sessionId).catch(() => {});
     if (!this.activePromptSessionId) {
       this.activeActivity = {
         sessionId,
@@ -2094,7 +2095,7 @@ export class AcpSessionClient {
     params: unknown,
     schema: ZodType<T>,
     operation: string,
-    timeoutMs = this.options.requestTimeoutMs,
+    { timeoutMs = this.options.requestTimeoutMs, abortOnFailure = true } = {},
   ): Promise<T> {
     const child = this.child;
     if (!child) return Promise.reject(new Error('ACP client is not started'));
@@ -2106,11 +2107,12 @@ export class AcpSessionClient {
         this.pending.delete(id);
         const error = new Error(`ACP ${operation} timed out`);
         reject(error);
-        this.abort(child, error);
+        if (abortOnFailure) this.abort(child, error);
       }, timeoutMs);
       timer.unref();
       this.pending.set(id, {
         operation,
+        abortOnFailure,
         schema: schema as ZodType<unknown>,
         resolve: (value) => resolve(value as T),
         reject,
@@ -2340,7 +2342,7 @@ export class AcpSessionClient {
     if (!result.success) {
       const error = new Error(`ACP ${pending.operation} response failed validation`);
       pending.reject(error);
-      this.abort(child, error);
+      if (pending.abortOnFailure) this.abort(child, error);
       return;
     }
     pending.resolve(result.data);
