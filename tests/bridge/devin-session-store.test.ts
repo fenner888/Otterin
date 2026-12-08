@@ -589,7 +589,7 @@ windowsHistoryTest('reads the committed Windows WAL while another process holds 
         throw new AcpOperationError('session_in_use', 'session load', -32015);
       });
       const createContinuation = jest.fn(async () => 'session-continuation');
-      const adapter = new RecoverableSessionDiscoveryAdapter(false);
+      const adapter = new RecoverableSessionDiscoveryAdapter();
       const acp: AcpSessionLifecycle = {
         start: async () => {},
         stop: async () => {},
@@ -613,10 +613,14 @@ windowsHistoryTest('reads the committed Windows WAL while another process holds 
         messages: [{ source: 'devin', text: 'Committed in WAL' }],
       });
       expect(acpLoad).not.toHaveBeenCalled();
-      await expect(adapter.promptSession('windows-session', 'Continue.')).rejects.toMatchObject({
-        kind: 'session_in_use',
+      await expect(adapter.promptSession('windows-session', 'Continue.')).resolves.toEqual({
+        continuedSessionId: 'session-continuation',
       });
-      expect(createContinuation).not.toHaveBeenCalled();
+      expect(createContinuation).toHaveBeenCalledWith(
+        directory,
+        expect.stringContaining('## Devin\n\nCommitted in WAL'),
+        'Continue.',
+      );
       await expect(Promise.all(['', '-wal'].map((suffix) => readFile(databasePath + suffix)))).resolves.toEqual(before);
       const junction = join(directory, 'redirected');
       await symlink(directory, junction, 'junction');

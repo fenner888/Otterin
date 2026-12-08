@@ -4,6 +4,8 @@ import { isIP } from 'node:net';
 import { z } from 'zod';
 
 import {
+  AcpAutoApproveUnavailableError,
+  AcpBusyError,
   AcpSessionClient,
   defaultActivityLabel,
   isAcpSessionInUseError,
@@ -254,8 +256,6 @@ export class RecoverableSessionDiscoveryAdapter implements SessionDiscoveryAdapt
   private history: SessionHistoryLifecycle | null = null;
   private readonly listedSessionIds = new Set<string>();
   private readonly acpLoadedSessionIds = new Set<string>();
-
-  constructor(private readonly allowHistoryContinuation = true) {}
 
   replace(adapter: SessionDiscoveryAdapter | null): void {
     this.current = adapter ?? unavailableSessions;
@@ -562,31 +562,35 @@ export class RecoverableSessionDiscoveryAdapter implements SessionDiscoveryAdapt
         await this.current.loadSession(sessionId);
         this.acpLoadedSessionIds.add(sessionId);
       } catch (error) {
-        const createContinuation = this.current.createContinuation;
+        const current = this.current;
+        const createContinuation = current.createContinuation;
         if (
           !isAcpSessionInUseError(error) ||
-          !this.allowHistoryContinuation ||
           !createContinuation ||
           !this.history?.isSessionLoadSupported()
         ) {
           throw error;
         }
-        const history = await this.history.loadSession(sessionId);
-        if (history.messages.length === 0) throw new Error('Session continuation has no context');
-        const context = continuationContext(history.messages, history.truncated);
-        const continuedSessionId =
-          autoApprove !== undefined
-            ? await createContinuation.call(
-                this.current,
-                history.cwd,
-                context,
-                text,
-                modelId,
-                autoApprove,
-              )
-            : modelId
-              ? await createContinuation.call(this.current, history.cwd, context, text, modelId)
-              : await createContinuation.call(this.current, history.cwd, context, text);
+        let continuedSessionId: string;
+        try {
+          const history = await this.history.loadSession(sessionId);
+          if (history.sessionId !== sessionId || history.messages.length === 0) throw error;
+          const context = continuationContext(history.messages, history.truncated);
+          continuedSessionId =
+            autoApprove !== undefined
+              ? await createContinuation.call(current, history.cwd, context, text, modelId, autoApprove)
+              : modelId
+                ? await createContinuation.call(current, history.cwd, context, text, modelId)
+                : await createContinuation.call(current, history.cwd, context, text);
+        } catch (continuationError) {
+          if (
+            continuationError instanceof AcpBusyError ||
+            continuationError instanceof AcpAutoApproveUnavailableError
+          ) {
+            throw continuationError;
+          }
+          throw error;
+        }
         this.listedSessionIds.add(continuedSessionId);
         this.acpLoadedSessionIds.delete(continuedSessionId);
         return { continuedSessionId };
@@ -678,7 +682,7 @@ export class DesktopBridgeRunner {
     private readonly optionsInput: DesktopBridgeRunnerOptions,
     private readonly dependencies: DesktopBridgeRunnerDependencies,
   ) {
-    this.sessions = new RecoverableSessionDiscoveryAdapter(dependencies.platform !== 'windows');
+    this.sessions = new RecoverableSessionDiscoveryAdapter();
   }
 
   async start(): Promise<StartedDesktopBridge> {

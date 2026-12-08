@@ -68,8 +68,9 @@ Record the Windows build, Connector version, Devin CLI version, and iPhone build
 - Trigger an `AskUserQuestion` request, answer it on the iPhone, and confirm the local session
   continues.
 - Change or refresh the model catalog and confirm a failed refresh preserves the prior valid list.
-- Lock a session from another client and confirm Otterin reports a recoverable in-use state rather
-  than duplicating work.
+- Lock a session from another client, send from Otterin, and confirm it opens a new continuation
+  with the prior context and receives one reply without modifying or closing the original session.
+  If history or ACP continuation is unavailable, confirm Otterin reports a recoverable in-use state.
 
 ### 4. Connectivity and recovery
 
