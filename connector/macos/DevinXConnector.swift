@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import CoreImage
 import CoreImage.CIFilterBuiltins
+import Darwin
 import ServiceManagement
 import SwiftUI
 
@@ -9,6 +10,51 @@ private let ipcVersion = 1
 private let keychainService = "com.devinx.desktop-bridge"
 private let keychainAccount = "bridge-state-v1"
 private let sameBotRequests = "Two requests come from the same Bot; allow them one at a time"
+
+@MainActor
+private struct ConnectorLoginItemTransfer {
+    private static let pendingKey = "ConnectorRegisterPersonalLoginItem"
+    private let previouslyPending = UserDefaults.standard.bool(forKey: ConnectorLoginItemTransfer.pendingKey)
+    private var removed = false
+
+    private static func setPending(_ pending: Bool) {
+        UserDefaults.standard.set(pending, forKey: pendingKey)
+        _ = UserDefaults.standard.synchronize()
+    }
+
+    mutating func removeSharedRegistration() throws {
+        let service = SMAppService.mainApp
+        let previous = service.status
+        guard previous == .enabled || previous == .requiresApproval else { return }
+        if previous == .enabled { Self.setPending(true) }
+        do {
+            try service.unregister()
+            removed = true
+        } catch {
+            Self.setPending(previouslyPending)
+            throw error
+        }
+    }
+
+    func restoreSharedRegistration() {
+        guard removed else { return }
+        Self.setPending(previouslyPending)
+        do { try SMAppService.mainApp.register() }
+        catch { _ = ConnectorUpdateFailure(.loginItem, error) }
+    }
+
+    static func finishInPersonalCopy() throws {
+        guard ConnectorUpdater.canRegisterPersonalLoginItem(from: Bundle.main.bundleURL),
+            UserDefaults.standard.bool(forKey: pendingKey)
+        else { return }
+        try SMAppService.mainApp.register()
+        setPending(false)
+    }
+
+    static func cancelPendingPersonalRegistration() {
+        if ConnectorUpdater.canRegisterPersonalLoginItem(from: Bundle.main.bundleURL) { setPending(false) }
+    }
+}
 
 private struct ConnectorDevice: Decodable, Identifiable {
     let deviceId: String
@@ -131,6 +177,7 @@ private final class ConnectorModel: ObservableObject {
     @Published var mailboxNotice: String?
     @Published var showingUninstallConfirmation = false
     @Published var availableUpdate: ConnectorRelease?
+    @Published private(set) var updateLocation = ConnectorUpdater.InstallLocation.unavailable
     @Published var isCheckingUpdate = false
     @Published private(set) var updateRetryDate: Date?
     @Published var updateCheckMessage: String?
@@ -158,13 +205,27 @@ private final class ConnectorModel: ObservableObject {
         runtime.onTermination = { [weak self] status in
             Task { @MainActor in self?.runtimeDidTerminate(status) }
         }
-        refreshLaunchAtLogin()
+        let cleanedLocal = ConnectorUpdater.cleanInterruptedInstalls(in: Bundle.main.bundleURL.deletingLastPathComponent())
+        let cleanedPersonal = ConnectorUpdater.cleanInterruptedInstalls(in: ConnectorUpdater.personalDirectory)
+        if (cleanedLocal || cleanedPersonal), updateInstallFailure == nil {
+            updateInstallFailure = "A previous update was interrupted. Check for updates to try again."
+        }
+        refreshPersonalLoginItem()
         start()
         checkForUpdate()
     }
 
     var currentVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Unknown"
+    }
+
+    func refreshPersonalLoginItem() {
+        do { try ConnectorLoginItemTransfer.finishInPersonalCopy() }
+        catch {
+            _ = ConnectorUpdateFailure(.loginItem, error)
+            updateInstallFailure = ConnectorUpdateStage.loginItem.failureMessage()
+        }
+        refreshLaunchAtLogin()
     }
 
     func checkForUpdate() {
@@ -202,6 +263,7 @@ private final class ConnectorModel: ObservableObject {
             let newer = ConnectorUpdater.isNewer(releaseVersion, than: installedVersion)
             Task { @MainActor in
                 self?.isCheckingUpdate = false
+                self?.updateLocation = newer ? ConnectorUpdater.preflight() : .unavailable
                 self?.availableUpdate = newer ? release : nil
                 self?.updateCheckMessage = newer
                     ? "An update is available."
@@ -228,40 +290,61 @@ private final class ConnectorModel: ObservableObject {
         NSWorkspace.shared.open(url)
     }
 
-    func installUpdate() {
+    func installUpdate(at location: ConnectorUpdater.InstallLocation = .inPlace) {
         guard !isCheckingUpdate, !isInstallingUpdate, !uninstalling,
             let release = availableUpdate,
             let version = ConnectorUpdater.releaseVersion(release),
             ConnectorUpdater.isNewer(version, than: currentVersion)
         else { return }
+        updateLocation = ConnectorUpdater.preflight()
+        guard location == updateLocation, location != .unavailable else {
+            updateInstallFailure = "The install location changed. Review the available install option and try again."
+            return
+        }
         isInstallingUpdate = true
         updateInstallFailure = nil
-        updateInstallMessage = "Downloading update…"
+        updateInstallMessage = location == .personal ? "Checking your Applications folder…" : "Downloading update…"
         Task {
             do {
-                let assets = try ConnectorUpdater.stage(.release) { try ConnectorUpdater.assets(for: release) }
-                let workspace = try ConnectorUpdater.stage(.temporaryDirectory) {
-                    try ConnectorUpdater.privateDirectory(in: FileManager.default.temporaryDirectory)
+                let existing: ConnectorUpdater.PreparedInstall?
+                if location == .personal {
+                    existing = try await Task.detached { try ConnectorUpdater.prepareExistingPersonal(version: version) }.value
+                } else {
+                    existing = nil
                 }
-                defer { try? FileManager.default.removeItem(at: workspace) }
-                let checksum = try await ConnectorUpdater.download(assets.checksum, into: workspace, stage: .checksumDownload)
-                let dmg = try await ConnectorUpdater.download(assets.dmg, into: workspace, stage: .imageDownload)
-                updateInstallMessage = "Verifying and preparing update…"
-                let staging = try await Task.detached {
-                    try ConnectorUpdater.prepare(dmg: dmg, checksum: checksum, workspace: workspace, version: version)
-                }.value
-                try? FileManager.default.removeItem(at: workspace)
+                let staging: ConnectorUpdater.PreparedInstall
+                if let existing {
+                    staging = existing
+                } else {
+                    updateInstallMessage = "Downloading update…"
+                    let assets = try ConnectorUpdater.stage(.release) { try ConnectorUpdater.assets(for: release) }
+                    let workspace = try ConnectorUpdater.stage(.temporaryDirectory) {
+                        try ConnectorUpdater.privateDirectory(in: FileManager.default.temporaryDirectory)
+                    }
+                    defer { try? FileManager.default.removeItem(at: workspace) }
+                    let checksum = try await ConnectorUpdater.download(assets.checksum, into: workspace, stage: .checksumDownload)
+                    let dmg = try await ConnectorUpdater.download(assets.dmg, into: workspace, stage: .imageDownload)
+                    updateInstallMessage = "Verifying and preparing update…"
+                    staging = try await Task.detached {
+                        try ConnectorUpdater.prepare(
+                            dmg: dmg, checksum: checksum, workspace: workspace, version: version, location: location
+                        )
+                    }.value
+                }
                 do {
-                    try ConnectorUpdater.launchHelper(staging: staging, version: version)
+                    try ConnectorUpdater.launchHelper(staging: staging, version: version, location: location)
                 } catch {
-                    try? FileManager.default.removeItem(at: staging)
+                    try? FileManager.default.removeItem(at: staging.directory)
                     throw error
                 }
                 updateInstallMessage = "Restarting Otterin Connector…"
                 NSApplication.shared.terminate(nil)
             } catch {
                 isInstallingUpdate = false
-                updateInstallFailure = (error as? ConnectorUpdateFailure)?.stage.failureMessage()
+                updateLocation = ConnectorUpdater.preflight()
+                let folder = location == .personal
+                    ? ConnectorUpdater.personalDirectory : Bundle.main.bundleURL.deletingLastPathComponent()
+                updateInstallFailure = (error as? ConnectorUpdateFailure)?.stage.failureMessage(installDirectory: folder)
                     ?? "Could not finish installing the update."
                 updateInstallMessage = nil
             }
@@ -374,8 +457,9 @@ private final class ConnectorModel: ObservableObject {
             if enabled {
                 try SMAppService.mainApp.register()
             } else {
-                try SMAppService.mainApp.unregister()
+                if SMAppService.mainApp.status != .notRegistered { try SMAppService.mainApp.unregister() }
             }
+            ConnectorLoginItemTransfer.cancelPendingPersonalRegistration()
             refreshLaunchAtLogin()
         } catch {
             launchAtLogin = SMAppService.mainApp.status == .enabled
@@ -1263,16 +1347,37 @@ private struct ConnectorView: View {
                         .foregroundStyle(.blue)
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Update available").font(.system(size: 15, weight: .semibold))
-                        Text("\(update.tagName) will be verified and installed on this Mac. Connector will restart. Your pairing is kept.")
+                        Text(updateDescription(for: update))
                             .font(.system(size: 14))
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button("Install update") { model.installUpdate() }
-                        .disabled(model.isCheckingUpdate || model.isInstallingUpdate)
+                    switch model.updateLocation {
+                    case .inPlace:
+                        Button("Install update") { model.installUpdate() }
+                            .disabled(model.isCheckingUpdate || model.isInstallingUpdate)
+                    case .personal:
+                        Button("Install for my account") { model.installUpdate(at: .personal) }
+                            .disabled(model.isCheckingUpdate || model.isInstallingUpdate)
+                    case .unavailable:
+                        if model.updateInstallFailure == nil {
+                            Button("Open release page") { model.openAvailableUpdate() }
+                        }
+                    }
                 }
                 .padding(6)
             }
+        }
+    }
+
+    private func updateDescription(for update: ConnectorRelease) -> String {
+        switch model.updateLocation {
+        case .inPlace:
+            return "\(update.tagName) will be verified and installed on this Mac. Connector will restart. Your pairing is kept."
+        case .personal:
+            return "You can’t replace the shared copy. Install \(update.tagName) in ~/Applications and open it from there. The shared copy and your pairing stay unchanged."
+        case .unavailable:
+            return "Connector can’t install \(update.tagName) here. Open the release page for the signed disk image."
         }
     }
 
@@ -1326,7 +1431,8 @@ private struct ConnectorView: View {
 
 @MainActor
 private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    private let model = ConnectorModel()
+    private var model: ConnectorModel?
+    private var launchLock: Int32 = -1
     private var window: NSWindow?
     private var statusItem: NSStatusItem?
     private var statusMenuItem: NSMenuItem?
@@ -1334,11 +1440,142 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installMainMenu()
-        installStatusItem()
-        showWindow()
+        Task { await startConnector() }
+    }
+
+    private var runningCopies: [NSRunningApplication] {
+        guard let identifier = Bundle.main.bundleIdentifier else { return [] }
+        return NSRunningApplication.runningApplications(withBundleIdentifier: identifier).filter {
+            $0.processIdentifier != getpid() && !$0.isTerminated
+                && ConnectorUpdater.isCurrentUserProcess($0.processIdentifier)
+        }
+    }
+
+    private func startConnector() async {
+        let source = Bundle.main.bundleURL.standardizedFileURL
+        let personal = ConnectorUpdater.personalApp
+        let shared = URL(fileURLWithPath: "/Applications/Otterin Connector.app", isDirectory: true)
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        let fromVolume = ConnectorUpdater.isVolumeLaunch(source)
+        let fromPersonal = source.path == personal.path
+        if fromVolume || source.deletingLastPathComponent().path == "/Applications" {
+            let personalVersion = ConnectorUpdater.verifiedLaunchVersion(personal, against: source)
+            let sharedVersion = fromVolume ? ConnectorUpdater.verifiedLaunchVersion(shared, against: source) : nil
+            let target: URL?
+            if ConnectorUpdater.shouldOpenPersonalCopy(personalVersion, insteadOf: fromVolume ? sharedVersion : version) {
+                target = personal
+            } else {
+                target = sharedVersion == nil ? nil : shared
+            }
+            if let target {
+                var transfer = ConnectorLoginItemTransfer()
+                do {
+                    if !fromVolume && SMAppService.mainApp.status == .enabled {
+                        try transfer.removeSharedRegistration()
+                    }
+                    try await openCopy(at: target)
+                    NSApplication.shared.terminate(nil)
+                } catch {
+                    transfer.restoreSharedRegistration()
+                    endLaunch("Could not open the installed copy. Open Otterin Connector from its Applications folder and try again.")
+                }
+                return
+            }
+        }
+        if fromVolume {
+            endLaunch("Drag Otterin Connector to Applications, then open that copy.")
+            return
+        }
+
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        launchLock = open(home.appendingPathComponent(".otterin-connector.lock").path,
+            O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0o600)
+        var info = stat()
+        guard launchLock >= 0, fstat(launchLock, &info) == 0, info.st_uid == getuid(),
+            (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG), info.st_nlink == 1,
+            (info.st_mode & 0o077) == 0
+        else {
+            endLaunch("Could not check whether Otterin Connector is already running.")
+            return
+        }
+
+        var retiring = Set<pid_t>()
+        var requested = Set<pid_t>()
+        for _ in 0..<100 {
+            let locked = flock(launchLock, LOCK_EX | LOCK_NB) == 0
+            let peers = runningCopies
+            var waitingForPeer = peers.contains { requested.contains($0.processIdentifier) }
+            for peer in peers where !requested.contains(peer.processIdentifier) {
+                let pid = peer.processIdentifier
+                let peerURL = peer.bundleURL?.standardizedFileURL
+                let replace: Bool
+                if let peerURL, peerURL.path != source.path,
+                    let peerVersion = ConnectorUpdater.verifiedLaunchVersion(peerURL, against: source) {
+                    replace = ConnectorUpdater.isVolumeLaunch(peerURL)
+                        || ConnectorUpdater.prefersLaunch(
+                            version, personal: fromPersonal, over: peerVersion, currentPersonal: peerURL.path == personal.path
+                        )
+                } else {
+                    replace = false
+                }
+                if replace {
+                    waitingForPeer = true
+                    let capacity = proc_listchildpids(pid, nil, 0)
+                    if capacity > 0 {
+                        var children = [pid_t](repeating: 0, count: Int(capacity))
+                        let count = children.withUnsafeMutableBytes {
+                            proc_listchildpids(pid, $0.baseAddress, Int32($0.count))
+                        }
+                        retiring.formUnion(children.prefix(Int(max(0, count))).filter { $0 > 0 })
+                    }
+                    if peer.terminate() { requested.insert(pid) }
+                    continue
+                }
+                if !locked || peer.isFinishedLaunching || pid < getpid() {
+                    if let peerURL {
+                        do { try await openCopy(at: peerURL) }
+                        catch { _ = peer.activate(options: []) }
+                    } else {
+                        _ = peer.activate(options: [])
+                    }
+                    NSApplication.shared.terminate(nil)
+                    return
+                }
+            }
+            if locked && !waitingForPeer
+                && retiring.allSatisfy({ kill($0, 0) == -1 && errno == ESRCH }) {
+                let model = ConnectorModel()
+                self.model = model
+                installStatusItem(model)
+                showWindow()
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        endLaunch("Another copy of Otterin Connector is still closing. Quit it from its menu-bar icon and try again.")
+    }
+
+    private func openCopy(at target: URL) async throws {
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = !runningCopies.contains { $0.bundleURL?.standardizedFileURL.path == target.path }
+        let app = try await NSWorkspace.shared.openApplication(at: target, configuration: configuration)
+        guard app.bundleURL?.standardizedFileURL.path == target.path else {
+            throw ConnectorUpdateError.invalidInstallation
+        }
+    }
+
+    private func endLaunch(_ message: String) {
+        NSApplication.shared.setActivationPolicy(.regular)
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "Otterin Connector"
+        alert.informativeText = message
+        alert.runModal()
+        NSApplication.shared.terminate(nil)
     }
 
     func showWindow() {
+        guard let model else { return }
         NSApplication.shared.setActivationPolicy(.regular)
         guard window == nil else {
             window?.makeKeyAndOrderFront(nil)
@@ -1374,6 +1611,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         _ sender: NSApplication,
         hasVisibleWindows flag: Bool
     ) -> Bool {
+        model?.refreshPersonalLoginItem()
         showWindow()
         return true
     }
@@ -1410,7 +1648,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         application.mainMenu = mainMenu
     }
 
-    private func installStatusItem() {
+    private func installStatusItem(_ model: ConnectorModel) {
         let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem.button?.image = ConnectorBrand.menuBarIcon
         statusItem.button?.setAccessibilityLabel("Otterin Connector")
@@ -1447,7 +1685,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        model.stop()
+        model?.stop()
     }
 }
 
@@ -1456,15 +1694,19 @@ private enum DevinXConnectorApplication {
     @MainActor
     static func main() {
         if CommandLine.arguments.dropFirst().first == ConnectorUpdater.helperArgument {
-            ConnectorUpdater.apply(arguments: Array(CommandLine.arguments.dropFirst(2)))
+            var loginItem = ConnectorLoginItemTransfer()
+            ConnectorUpdater.apply(
+                arguments: Array(CommandLine.arguments.dropFirst(2)),
+                migrateLoginItem: { try loginItem.removeSharedRegistration() },
+                restoreLoginItem: { loginItem.restoreSharedRegistration() }
+            )
             return
         }
         let application = NSApplication.shared
-        application.setActivationPolicy(.regular)
+        application.setActivationPolicy(.accessory)
         let delegate = AppDelegate()
         application.delegate = delegate
         application.finishLaunching()
-        delegate.showWindow()
         application.run()
     }
 }
