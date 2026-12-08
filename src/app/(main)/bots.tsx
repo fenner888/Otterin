@@ -344,7 +344,7 @@ export default function BotsScreen() {
   }, []);
   const shortcuts = links && { links, edit: setEditing };
   async function saveLink(botId: string, link: DevinBotLink) {
-    const next = { ...links, [botId]: link };
+    const next = { ...await readDevinBotLinks(), [botId]: link };
     await writeDevinBotLinks(next);
     setLinks(next);
     setEditing(undefined);

@@ -85,6 +85,28 @@ it('saves and reopens a user-provided Bot link for a returning unpaired iPhone w
   }
 });
 
+it('keeps a shortcut saved by a newer Bots screen when saving from an older screen', async () => {
+  mockConnections.mockReturnValue({ computers: [], isLoading: false });
+  const older = screenForBots();
+  const add = { name: 'Add a Devin Bot link' };
+  await older.findByRole('button', add);
+
+  await AsyncStorage.setItem(DEVIN_BOT_LINKS_KEY, JSON.stringify({
+    'bot-123': { url: botUrl, name: 'First Bot' },
+  }));
+
+  fireEvent.press(older.getByRole('button', add));
+  fireEvent.changeText(older.getByLabelText('Devin Bot URL'), 'https://app.devin.ai/org/test-team/bots/456');
+  fireEvent.changeText(older.getByLabelText('Bot name (optional)'), 'Second Bot');
+  fireEvent.press(older.getByRole('button', { name: 'Save link' }));
+  await older.findByRole('button', { name: 'Open Second Bot in Devin' });
+  expect(older.getByRole('button', { name: 'Open First Bot in Devin' })).toBeTruthy();
+  expect(await AsyncStorage.getItem(DEVIN_BOT_LINKS_KEY)).toBe(JSON.stringify({
+    'bot-123': { url: botUrl, name: 'First Bot' },
+    'bot-456': { url: 'https://app.devin.ai/org/test-team/bots/456', name: 'Second Bot' },
+  }));
+});
+
 it('saves by the grant Bot ID without modifying the grant and opens while the Mac is offline', async () => {
   mockConnections.mockReturnValue({ computers: [mac], isLoading: false });
   const approved = approvedMailbox();
