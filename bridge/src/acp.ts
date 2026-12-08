@@ -1853,45 +1853,20 @@ export class AcpSessionClient {
           'session close',
           { abortOnFailure: false },
         );
-        if (this.child !== child) return;
-        this.loadedSessions.delete(sessionId);
-        this.ownershipReleases.delete(sessionId);
-        this.sessionModelSelectors.delete(sessionId);
-        this.sessionModes.delete(sessionId);
-        return;
       } catch {
         if (this.child !== child) return;
-        // Idle agents can still release ownership by restarting.
+        if (this.activePromptSessionId) {
+          this.ownershipReleases.set(sessionId, 'deferred');
+          return;
+        }
       }
+      if (this.child !== child) return;
     }
-    if (this.activePromptSessionId) {
-      this.ownershipReleases.set(sessionId, 'deferred');
-      return;
-    }
-    const listedSessions = [...this.listedSessions.entries()];
-    const lastLoadedMessages = [...this.lastLoadedMessages.entries()].map(
-      ([id, messages]) => [id, messages.map((message) => ({ ...message }))] as const,
-    );
-    const modelCatalog = this.modelCatalog ? cloneModelCatalog(this.modelCatalog) : null;
-    const finishedTurn = this.activeTurn;
-    const timedOutToolCalls = new Map(
-      [...this.timedOutToolCalls].map(([id, toolCallIds]) => [id, new Set(toolCallIds)]),
-    );
-    await this.stop();
-    await this.start();
-    for (const [id, toolCallIds] of timedOutToolCalls) {
-      this.timedOutToolCalls.set(id, toolCallIds);
-    }
-    for (const [listedSessionId, metadata] of listedSessions) {
-      this.listedSessions.set(listedSessionId, { ...metadata });
-    }
-    for (const [id, messages] of lastLoadedMessages) {
-      this.lastLoadedMessages.set(id, messages);
-    }
-    this.modelCatalog = modelCatalog;
-    if (finishedTurn && !this.activeTurn && !this.activePromptSessionId) {
-      this.activeTurn = finishedTurn;
-    }
+    // If close is unavailable or fails, any agent-side lock lasts until normal process shutdown.
+    this.loadedSessions.delete(sessionId);
+    this.sessionModelSelectors.delete(sessionId);
+    this.sessionModes.delete(sessionId);
+    this.ownershipReleases.delete(sessionId);
   }
 
   private async selectSessionModel(sessionId: string, modelInput: unknown): Promise<void> {
