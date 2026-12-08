@@ -10,6 +10,21 @@ The iPhone's Cloud access remains off by default. The Mac and Windows Connectors
 | Paired Mac, approved Frankie | Open Settings, select the Mac and refresh, then read raw grant IDs. No status action. | Open **Bots → Frankie → Check workspace status**. Keep the paired computer, approval for `swe-2-demo`, `Read status`, expiry, and the last verified result and timestamp distinct. Neither pairing nor approval is repeated. Discover active grants from each paired Connector; same-name Bots on different computers are separate. |
 | Mac offline, wrong computer, or expired grant | Undefined and failed reads show the enable instruction. Expired grants can still appear. | On iPhone distinguish loading, enabled, explicitly off, unreachable, denied, and unsupported. Offer reconnect/retry, computer selection, or update/permission guidance as applicable. An old Connector's opaque 404 means unavailable or not permitted, not Off. Expired or revoked access cannot be used; for an expired or replaced grant, the owner reviews access on Connector. Keep older status results visibly historical and discard in-flight responses from an earlier selection. |
 
+## Open a Bot in Devin
+
+On iPhone, paste the Bot page's URL from Devin to save an **Open in Devin**
+shortcut. The mailbox does not supply a verified page URL: its hello contains
+a Bot ID and optional display name, not a link or the Bot's current chat
+session. Otterin does not infer a URL or Bot identity from a name.
+
+Only `https://app.devin.ai/org/<slug>/bots/<id>` is accepted, with no
+credentials, port, query, or fragment. On a grant card, the URL's ID must
+match the grant's `bot-<id>`; without a grant, the pasted URL supplies the
+ID. The phone saves the shortcut by that ID, separately from Connector
+grants. The shortcut can open Devin without pairing, a reachable Connector,
+or Otterin Cloud opt-in; the phone still needs internet and Devin sign-in.
+Saving or opening it cannot grant workspace access or check local status.
+
 ## Set up a grant
 
 1. In Connector's **Bot mailbox**, refresh and enter a Devin organization ID and PAT with `ViewOrgSessions` and `ManageOrgSessions`. Connector stores its PAT, grants, and replay records with the rest of its protected state (macOS Keychain or Windows user-scoped DPAPI). This is independent of the iPhone's Cloud credential.

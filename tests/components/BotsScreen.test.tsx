@@ -1,10 +1,12 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import type { EffectCallback, ReactNode } from 'react';
-import { Clipboard } from 'react-native';
+import { Clipboard, Linking } from 'react-native';
 
-import { ComputerBridgeError, readBotMailbox, readBotWorkspaceStatus, requestBotWorkspaceStatus } from '@auth/computerBridge';
+import { ComputerBridgeError, readBotMailbox, readBotWorkspaceStatus, requestBotMailbox, requestBotWorkspaceStatus } from '@auth/computerBridge';
 import type { BotMailboxRead } from '@auth/computerBridge';
+import { DEVIN_BOT_LINKS_KEY } from '@lib/localUserData';
 import BotsScreen from '../../src/app/(main)/bots';
 
 const mockPush = jest.fn();
@@ -28,6 +30,7 @@ jest.mock('@auth/computerBridge', () => ({
   readBotMailbox: jest.fn(),
   requestBotWorkspaceStatus: jest.fn(),
   readBotWorkspaceStatus: jest.fn(),
+  requestBotMailbox: jest.fn(),
   ComputerBridgeError: jest.requireActual('@auth/computerBridge').ComputerBridgeError,
 }));
 
@@ -52,12 +55,95 @@ const screenForBots = () => render(
   </QueryClientProvider>,
 );
 
-beforeEach(() => jest.clearAllMocks());
+beforeEach(async () => {
+  await AsyncStorage.clear();
+  jest.clearAllMocks();
+});
 
-it('offers pairing as the next step before prerequisites exist', () => {
+const botUrl = 'https://app.devin.ai/org/test-team/bots/123';
+
+it('saves and reopens a user-provided Bot link for a returning unpaired iPhone without using Connector', async () => {
+  mockConnections.mockReturnValue({ computers: [], isLoading: false });
+  const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+  try {
+    const screen = screenForBots();
+    fireEvent.press(await screen.findByRole('button', { name: 'Add a Devin Bot link' }));
+    fireEvent.changeText(screen.getByLabelText('Devin Bot URL'), botUrl);
+    fireEvent.changeText(screen.getByLabelText('Bot name (optional)'), 'My Bot');
+    fireEvent.press(screen.getByRole('button', { name: 'Save link' }));
+    expect(await screen.findByRole('button', { name: 'Open My Bot in Devin' })).toBeTruthy();
+    screen.unmount();
+
+    const returning = screenForBots();
+    fireEvent.press(await returning.findByRole('button', { name: 'Open My Bot in Devin' }));
+    expect(open).toHaveBeenCalledWith(botUrl);
+    expect(readBotMailbox).not.toHaveBeenCalled();
+    expect(requestBotMailbox).not.toHaveBeenCalled();
+    expect(requestBotWorkspaceStatus).not.toHaveBeenCalled();
+  } finally {
+    open.mockRestore();
+  }
+});
+
+it('saves by the grant Bot ID without modifying the grant and opens while the Mac is offline', async () => {
+  mockConnections.mockReturnValue({ computers: [mac], isLoading: false });
+  const approved = approvedMailbox();
+  jest.mocked(readBotMailbox).mockResolvedValue(approved);
+  const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+  try {
+    const screen = screenForBots();
+    fireEvent.press(await screen.findByRole('button', { name: 'Frankie' }));
+    fireEvent.press(await screen.findByRole('button', { name: 'Save Frankie link' }));
+    const input = screen.getByLabelText('Devin Bot URL');
+    const save = () => fireEvent.press(screen.getByRole('button', { name: 'Save link' }));
+    fireEvent.changeText(input, 'https://app.devin.ai/org/test-team/bots/other');
+    save();
+    expect(screen.getByText(/belongs to a different Bot/)).toBeTruthy();
+    expect(AsyncStorage.setItem).not.toHaveBeenCalled();
+    fireEvent.changeText(input, botUrl);
+    save();
+    expect(await screen.findByRole('button', { name: 'Open Frankie in Devin' })).toBeTruthy();
+    expect(AsyncStorage.setItem).toHaveBeenCalledWith(DEVIN_BOT_LINKS_KEY, JSON.stringify({
+      'bot-123': { url: botUrl, name: 'Frankie' },
+    }));
+    expect(screen.getByText(/^Approved/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Check workspace status' })).toBeEnabled();
+    screen.unmount();
+
+    jest.mocked(readBotMailbox).mockRejectedValue(new ComputerBridgeError('Offline', 'unavailable'));
+    const offline = screenForBots();
+    expect(await offline.findByText(/Could not reach Connector/)).toBeTruthy();
+    const reads = jest.mocked(readBotMailbox).mock.calls.length;
+    fireEvent.press(await offline.findByRole('button', { name: 'Open Frankie in Devin' }));
+    expect(open).toHaveBeenCalledWith(botUrl);
+    expect(readBotMailbox).toHaveBeenCalledTimes(reads);
+    expect(requestBotMailbox).not.toHaveBeenCalled();
+    expect(requestBotWorkspaceStatus).not.toHaveBeenCalled();
+  } finally {
+    open.mockRestore();
+  }
+});
+
+it.each([
+  'https://app.devin.ai.evil.test/org/test-team/bots/123',
+  'http://app.devin.ai/org/test-team/bots/123',
+  'https://app.devin.ai/org/test-team/sessions/123',
+  `${botUrl}?token=secret`,
+])('rejects an invalid Bot link: %s', async (url) => {
+  mockConnections.mockReturnValue({ computers: [], isLoading: false });
+  const screen = screenForBots();
+  fireEvent.press(await screen.findByRole('button', { name: 'Add a Devin Bot link' }));
+  fireEvent.changeText(screen.getByLabelText('Devin Bot URL'), url);
+  fireEvent.press(screen.getByRole('button', { name: 'Save link' }));
+  expect(screen.getByText(/^Invalid Bot link/)).toBeTruthy();
+  expect(AsyncStorage.setItem).not.toHaveBeenCalled();
+});
+
+it('offers pairing as the next step before prerequisites exist', async () => {
   mockConnections.mockReturnValue({ computers: [], isLoading: false });
   const screen = screenForBots();
   expect(screen.getByText(/First, pair this iPhone/)).toBeTruthy();
+  await screen.findByRole('button', { name: 'Add a Devin Bot link' });
   fireEvent.press(screen.getByRole('button', { name: 'Pair a computer' }));
   expect(mockPush).toHaveBeenCalledWith({
     pathname: '/(onboarding)/computer', params: { returnTo: 'bots' },
