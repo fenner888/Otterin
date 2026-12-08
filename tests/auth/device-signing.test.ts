@@ -134,6 +134,16 @@ describe('iOS device signing boundary', () => {
     ).resolves.toEqual({ status: 409, body: { error: 'session_in_use' } });
   });
 
+  it('preserves the Connector permission-denied status across the pinned transport', async () => {
+    const nativeModule = createNativeModule();
+    nativeModule.postPinnedJson.mockResolvedValueOnce({ status: 403, body: '{"error":"permission_denied"}' });
+    setDeviceCryptoNativeModuleForTests(nativeModule);
+
+    await expect(
+      postPinnedBridgeJson('https://192.168.1.20:45831/', '/v1/request', 'F'.repeat(43), {}),
+    ).resolves.toEqual({ status: 403, body: { error: 'permission_denied' } });
+  });
+
   it('allows bounded HTTP only on the Tailscale CGNAT range and rejects redirects', async () => {
     const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValueOnce(
       new Response('{"status":"pending"}', {
@@ -173,6 +183,22 @@ describe('iOS device signing boundary', () => {
       postTailnetBridgeJson('http://100.127.166.87:45831/', '/v1/request', {}),
     ).resolves.toEqual({ status: 409, body: { error: 'conflict' } });
     fetchMock.mockRestore();
+  });
+
+  it('preserves the Connector permission-denied status across the Tailnet transport', async () => {
+    const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValueOnce(
+      new Response('{"error":"permission_denied"}', {
+        status: 403,
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      }),
+    );
+    try {
+      await expect(
+        postTailnetBridgeJson('http://100.127.166.87:45831/', '/v1/request', {}),
+      ).resolves.toEqual({ status: 403, body: { error: 'permission_denied' } });
+    } finally {
+      fetchMock.mockRestore();
+    }
   });
 
   it('exposes a validated native QR camera permission boundary', async () => {

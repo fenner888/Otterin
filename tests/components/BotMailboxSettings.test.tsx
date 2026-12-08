@@ -1,12 +1,16 @@
 import { act, fireEvent, render, within } from '@testing-library/react-native';
-import { Modal } from 'react-native';
+import { AppState, Modal } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 
-import { requestBotMailbox } from '@auth/computerBridge';
+import { ComputerBridgeError, readBotMailbox, requestBotMailbox, type BotMailboxRead } from '@auth/computerBridge';
 import { BotMailboxSettings } from '@components/BotMailboxSettings';
 import { confirmAction } from '@lib/confirm';
 
-jest.mock('@auth/computerBridge', () => ({ requestBotMailbox: jest.fn(), ComputerBridgeError: class extends Error {} }));
+jest.mock('@auth/computerBridge', () => ({
+  ComputerBridgeError: jest.requireActual('@auth/computerBridge').ComputerBridgeError,
+  readBotMailbox: jest.fn(),
+  requestBotMailbox: jest.fn(),
+}));
 jest.mock('@lib/confirm', () => ({ confirmAction: jest.fn() }));
 jest.mock('@components/PrivacyShield', () => ({ PrivacyShield: () => null }));
 jest.mock('react-native-safe-area-context', () => ({
@@ -14,7 +18,17 @@ jest.mock('react-native-safe-area-context', () => ({
   SafeAreaView: ({ children }: { children: React.ReactNode }) => children,
 }));
 
-it('measures the safe area inside the modal for a long paired computer name', () => {
+beforeEach(() => {
+  jest.spyOn(AppState, 'addEventListener').mockImplementation(() => ({ remove: jest.fn() }));
+  jest.mocked(readBotMailbox).mockReset().mockImplementation(async (bridgeId) => ({
+    kind: 'legacy',
+    mailbox: await requestBotMailbox(bridgeId, { action: 'list' }),
+  }));
+});
+
+afterEach(() => jest.restoreAllMocks());
+
+it('measures the safe area inside the modal for a long paired computer name', async () => {
   const computerName = 'ip-172-16-4-2.us-west-2.compute.internal';
   const screen = render(
     <BotMailboxSettings computers={[{
@@ -22,11 +36,60 @@ it('measures the safe area inside the modal for a long paired computer name', ()
       permissions: ['session:create'], transportKind: 'tailscale_vpn',
     }]} />,
   );
-  fireEvent.press(screen.getByText(`Manage Bot mailbox · ${computerName}`));
+  await act(async () => fireEvent.press(screen.getByText(`Manage Bot mailbox · ${computerName}`)));
   const modal = within(screen.UNSAFE_getByType(Modal));
   const provider = within(modal.UNSAFE_getByType(SafeAreaProvider));
   const safeArea = within(provider.UNSAFE_getByType(SafeAreaView));
   expect(safeArea.getByRole('header', { name: `Bot mailbox · ${computerName}` })).toBeTruthy();
+});
+
+const computer = (bridgeId: string, computerName: string) => ({
+  bridgeId, computerName, pairedAt: 0, permissions: [], transportKind: 'tailscale_vpn' as const,
+});
+const mailboxRead = (configured: boolean): BotMailboxRead => ({
+  kind: 'legacy',
+  mailbox: { configured, phoneManagement: false, tag: 'mailbox', grants: [], workspaces: [], pending: [] },
+});
+
+it('does not show Off until an explicit disabled reply, then refreshes on foreground', async () => {
+  jest.mocked(readBotMailbox).mockResolvedValueOnce(mailboxRead(false)).mockResolvedValueOnce(mailboxRead(true));
+  const screen = render(<BotMailboxSettings computers={[computer('bridge-a', 'First Mac')]} />);
+  fireEvent.press(screen.getByText('Manage Bot mailbox · First Mac'));
+  expect(screen.getByText('Loading mailbox…')).toBeTruthy();
+  expect(screen.queryByText(/^Off/)).toBeNull();
+  expect(await screen.findByText(/^Off/)).toBeTruthy();
+  const callback = jest.mocked(AppState.addEventListener).mock.calls.filter(([type]) => type === 'change').at(-1)?.[1];
+  await act(async () => callback?.('active'));
+  expect(screen.getByText('Enabled')).toBeTruthy();
+  expect(readBotMailbox).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  ['unavailable', /Could not reach Connector/],
+  ['permission_denied', /Start sessions is not allowed/],
+  ['authorization_failed', /unavailable or not permitted/],
+  ['unsupported_method', /Update Connector/],
+] as const)('reports %s without saying Off', async (code, label) => {
+  jest.mocked(readBotMailbox).mockRejectedValueOnce(new ComputerBridgeError('failed', code));
+  const screen = render(<BotMailboxSettings computers={[computer('bridge-a', 'First Mac')]} />);
+  fireEvent.press(screen.getByText('Manage Bot mailbox · First Mac'));
+  expect(await screen.findByRole('alert')).toHaveTextContent(label);
+  expect(screen.queryByText(/^Off/)).toBeNull();
+});
+
+it('ignores a pending reply from a previously selected computer', async () => {
+  let completeFirst: (result: BotMailboxRead) => void = () => {};
+  jest.mocked(readBotMailbox)
+    .mockImplementationOnce(() => new Promise((resolve) => { completeFirst = resolve; }))
+    .mockResolvedValueOnce(mailboxRead(true));
+  const screen = render(<BotMailboxSettings computers={[computer('bridge-a', 'First Mac'), computer('bridge-b', 'Second Mac')]} />);
+  fireEvent.press(screen.getByText('Manage Bot mailbox · First Mac'));
+  fireEvent.press(screen.getByText('Close Bot mailbox'));
+  fireEvent.press(screen.getByText('Manage Bot mailbox · Second Mac'));
+  expect(await screen.findByText('Enabled')).toBeTruthy();
+  await act(async () => completeFirst(mailboxRead(false)));
+  expect(screen.getByText('Enabled')).toBeTruthy();
+  expect(screen.queryByText(/^Off/)).toBeNull();
 });
 
 it('distinguishes same-name requests, warns about replacement, and removes each card at its expiry', async () => {

@@ -42,6 +42,7 @@ import {
   openComputerBridge,
   openComputerBridges,
   promptComputerSession,
+  readBotMailbox,
   respondToComputerSessionPermission,
   removeComputerFromThisIPhone,
   requestBotMailbox,
@@ -714,6 +715,17 @@ describe('authenticated mobile Computer Bridge client', () => {
 
     await expect(getComputerBridgeHealth(BRIDGE_ID)).rejects.toMatchObject({ code: 'busy' });
     expect(mockPostPinnedBridgeJson).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a signed modern mailbox denial as permission denied without retrying legacy', async () => {
+    mockPostPinnedBridgeJson.mockResolvedValueOnce({ status: 403, body: { error: 'permission_denied' } });
+
+    await expect(readBotMailbox(BRIDGE_ID, true)).rejects.toMatchObject({ code: 'permission_denied' });
+    expect(mockSign).toHaveBeenCalledTimes(1);
+    expect(mockPostPinnedBridgeJson).toHaveBeenCalledTimes(1);
+    expect(mockPostPinnedBridgeJson.mock.calls[0]?.[2]).toMatchObject({
+      method: 'bot.mailbox.mobile', body: { action: 'list' }, signature: SIGNATURE,
+    });
   });
 
   it('fails closed on malformed response fields, duplicate sessions, or transport errors', async () => {

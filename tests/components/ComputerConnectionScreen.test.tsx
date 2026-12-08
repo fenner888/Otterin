@@ -35,6 +35,7 @@ const mockGetPermission = jest.fn(async () => 'authorized');
 const mockRequestPermission = jest.fn(async () => 'authorized');
 
 jest.mock('expo-router', () => ({
+  useLocalSearchParams: () => ({}),
   useRouter: () => ({ replace: mockReplace, back: mockBack }),
   useSegments: () => ['(onboarding)'],
 }));

@@ -1,8 +1,9 @@
 # Phase 61 — Optional Cloud sessions
 
 This phase extends [Local-only Otterin](041-local-only-otterin.md) without
-changing Local session discovery, pairing, onboarding, or navigation when
-Cloud access is off.
+changing Local session discovery, pairing, or onboarding when Cloud access is
+off. The Bots menu entry is independent of this opt-in; see
+[the Bot mailbox journeys](063-bot-mailbox.md#iphone-journeys).
 
 - In Settings → Connections, turn on **Cloud access** by adding a Devin
   personal access token (PAT) and organization ID. Request the shortest
@@ -24,7 +25,10 @@ Cloud access is off.
   API-reported user/service user ID matched by a saved Cloud settings mapping.
   The device Keychain stores these label-to-ID mappings with the Cloud
   credentials; signing out removes them. Use **Cloud** for other creators.
-  Grouping is presentation only and must never authorize Connector actions.
+  A live Connector grant can supply a Bot label without manual mapping when
+  the organization, dedicated session and API creator match that grant on
+  its paired computer. Grouping is presentation only and must never
+  authorize Connector actions.
 - No Local content is sent to Cloud in this phase. Creating and messaging
   from the phone is handled in the separate handoff phase.
 

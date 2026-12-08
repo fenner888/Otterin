@@ -20,6 +20,12 @@ That button sends one authenticated request using the
   attribution is not a Connector grant. The public API cannot message a
   Bot's main chat or assign a new Cloud session to a Bot.
 
+The [Bots workspace status check](063-bot-mailbox.md#phone-initiated-status-check)
+is separate: it uses a signed request to the paired Connector, the
+Connector's existing mailbox credential, and a correlated request from the
+grant-bound dedicated session. An ordinary handoff or Cloud message is not
+an authenticated status reply and does not replace this flow.
+
 No transcript, diff, local identifier, or attachment is added. Push work to
 the branch before sending. The app does not retry writes; if a response is
 lost, check Devin before submitting again. Turning Cloud off aborts outstanding
