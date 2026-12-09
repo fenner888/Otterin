@@ -18,6 +18,7 @@ import { utf8Tail } from './text';
 const ACP_PROTOCOL_VERSION = 1 as const;
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 5_000;
+const DEFAULT_STARTUP_TIMEOUT_MS = 30_000;
 const DEFAULT_PROMPT_TIMEOUT_MS = 30 * 60_000;
 const DEFAULT_PERMISSION_TIMEOUT_MS = 10 * 60_000;
 const MAX_JSON_RPC_BYTES = 1024 * 1024;
@@ -96,6 +97,7 @@ const initializeResultSchema = z
   .object({
     protocolVersion: z.literal(ACP_PROTOCOL_VERSION),
     agentCapabilities: z.record(z.string(), z.unknown()),
+    authMethods: z.array(z.object({ id: z.string() }).passthrough()).nullish(),
     agentInfo: z
       .object({
         name: z.string().max(160).optional(),
@@ -106,7 +108,13 @@ const initializeResultSchema = z
   })
   .passthrough();
 
+const authenticateResultSchema = z.object({}).passthrough().nullable();
 const closeSessionResultSchema = z.object({}).passthrough();
+const sessionLockedErrorDataSchema = z.union([
+  z.literal('session_locked'),
+  z.object({ kind: z.literal('session_locked') }),
+  z.object({ code: z.literal('session_locked') }),
+]);
 
 const absolutePathSchema = z.string().min(1).max(4096).refine(isAbsolute, 'Path must be absolute');
 
@@ -770,6 +778,13 @@ export class AcpBusyError extends Error {
   }
 }
 
+export class AcpPromptDeadlineExceededError extends Error {
+  constructor(readonly sessionStillLoaded: boolean) {
+    super('ACP prompt preparation exceeded the request deadline');
+    this.name = 'AcpPromptDeadlineExceededError';
+  }
+}
+
 export class AcpAutoApproveUnavailableError extends Error {
   constructor() {
     super('ACP bypass mode is unavailable');
@@ -1232,6 +1247,7 @@ function messageBytes(message: AcpHistoryMessage): number {
 
 export class AcpSessionClient {
   private readonly options: z.infer<typeof acpClientOptionsSchema>;
+  private readonly startupTimeoutMs: number;
   private child: ChildProcessWithoutNullStreams | null = null;
   private buffer = '';
   private decoder = new StringDecoder('utf8');
@@ -1262,6 +1278,7 @@ export class AcpSessionClient {
 
   constructor(options: AcpClientOptions) {
     this.options = acpClientOptionsSchema.parse(options);
+    this.startupTimeoutMs = options.requestTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS;
   }
 
   async start(): Promise<void> {
@@ -1314,7 +1331,17 @@ export class AcpSessionClient {
         },
         initializeResultSchema,
         'initialization',
+        { timeoutMs: this.startupTimeoutMs },
       );
+      if (initialization.authMethods?.some(({ id }) => id === 'devin-browser')) {
+        await this.request(
+          'authenticate',
+          { methodId: 'devin-browser' },
+          authenticateResultSchema,
+          'authentication',
+          { timeoutMs: this.startupTimeoutMs },
+        );
+      }
       this.canListSessions = supportsSessionList(initialization.agentCapabilities);
       this.canLoadSessions = supportsSessionLoad(initialization.agentCapabilities);
       this.canEmbedContext =
@@ -1695,6 +1722,7 @@ export class AcpSessionClient {
     textInput: unknown,
     modelInput?: unknown,
     autoApprove?: boolean,
+    dispatchBefore?: number,
   ): Promise<void> {
     if (!this.child) throw new Error('ACP client is not started');
     const sessionId = sessionIdSchema.parse(sessionIdInput);
@@ -1705,7 +1733,14 @@ export class AcpSessionClient {
     }
     if (modelInput !== undefined) await this.selectSessionModel(sessionId, modelInput);
     if (autoApprove !== undefined) await this.applyAutoApprove(sessionId, autoApprove);
-    this.startPrompt(sessionId, [{ type: 'text', text }]);
+    try {
+      this.startPrompt(sessionId, [{ type: 'text', text }], dispatchBefore);
+    } catch (error) {
+      if (error instanceof AcpPromptDeadlineExceededError && !error.sessionStillLoaded) {
+        this.releaseSessionOwnership(sessionId).catch(() => {});
+      }
+      throw error;
+    }
   }
 
   async createContinuation(
@@ -1714,6 +1749,7 @@ export class AcpSessionClient {
     textInput: unknown,
     modelInput?: unknown,
     autoApprove?: boolean,
+    dispatchBefore?: number,
   ): Promise<string> {
     if (!this.child) throw new Error('ACP client is not started');
     if (!this.canEmbedContext) throw new Error('ACP agent does not support embedded context');
@@ -1755,20 +1791,27 @@ export class AcpSessionClient {
       if (autoApprove !== undefined) {
         await this.applyAutoApprove(created.sessionId, autoApprove);
       }
-      this.startPrompt(created.sessionId, [
-        {
-          type: 'resource',
-          resource: {
-            uri: 'devinx://continuation/history.md',
-            mimeType: 'text/markdown',
-            text: context,
+      this.startPrompt(
+        created.sessionId,
+        [
+          {
+            type: 'resource',
+            resource: {
+              uri: 'devinx://continuation/history.md',
+              mimeType: 'text/markdown',
+              text: context,
+            },
           },
-        },
-        { type: 'text', text },
-      ]);
+          { type: 'text', text },
+        ],
+        dispatchBefore,
+      );
       return created.sessionId;
     } catch (error) {
-      if (createdSessionId !== undefined) {
+      if (
+        createdSessionId !== undefined &&
+        !(error instanceof AcpPromptDeadlineExceededError && error.sessionStillLoaded)
+      ) {
         await this.releaseSessionOwnership(createdSessionId).catch(() => {});
       }
       throw error;
@@ -1959,7 +2002,10 @@ export class AcpSessionClient {
     );
   }
 
-  private startPrompt(sessionId: string, prompt: unknown[]): void {
+  private startPrompt(sessionId: string, prompt: unknown[], dispatchBefore?: number): void {
+    if (dispatchBefore !== undefined && Date.now() >= dispatchBefore) {
+      throw new AcpPromptDeadlineExceededError(!this.canCloseSessions);
+    }
     if (
       this.activeLoad ||
       this.activePromptSessionId ||
@@ -2334,12 +2380,20 @@ export class AcpSessionClient {
     this.pending.delete(message.id);
     clearTimeout(pending.timer);
     if (message.error) {
-      const kind: AcpOperationFailureKind =
+      const legacySessionInUse =
         (message.error.code === -32600 || message.error.code === -32015) &&
-        /already open in another process/i.test(message.error.message ?? '')
-          ? 'session_in_use'
-          : 'request_failed';
-      pending.reject(new AcpOperationError(kind, pending.operation, message.error.code));
+        /already open in another process/i.test(message.error.message ?? '');
+      const sessionLocked =
+        pending.operation === 'session load' &&
+        (/\bsession_locked\b/.test(message.error.message ?? '') ||
+          sessionLockedErrorDataSchema.safeParse(message.error.data).success);
+      pending.reject(
+        new AcpOperationError(
+          legacySessionInUse || sessionLocked ? 'session_in_use' : 'request_failed',
+          pending.operation,
+          message.error.code,
+        ),
+      );
       return;
     }
     const result = pending.schema.safeParse(message.result);
