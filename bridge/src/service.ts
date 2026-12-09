@@ -61,6 +61,8 @@ import type { WorkspaceHandleRegistry } from './workspace-handles';
 
 const MAX_LOCAL_SESSION_RESPONSE_BYTES = 192 * 1024;
 const MAX_TOTAL_ACTIVITY_DETAIL_BYTES = 160 * 1024;
+// Leave time to return the acceptance response before the phone's 20-second transport timeout.
+const PROMPT_DISPATCH_BUDGET_MS = 15_000;
 
 const sessionCreateOptionsResponseSchema = z
   .object({
@@ -425,6 +427,7 @@ export interface SessionDiscoveryAdapter {
     text: string,
     modelId?: string,
     autoApprove?: boolean,
+    dispatchBefore?: number,
   ): Promise<void | { continuedSessionId: string }>;
   createContinuation?(
     cwd: string,
@@ -432,6 +435,7 @@ export interface SessionDiscoveryAdapter {
     text: string,
     modelId?: string,
     autoApprove?: boolean,
+    dispatchBefore?: number,
   ): Promise<string>;
   releaseSessionOwnership?(sessionId: string): Promise<void>;
   isSessionCreateSupported?(): boolean;
@@ -1123,7 +1127,10 @@ export class BridgeService {
         truncated: loaded.truncated,
       });
       return { status: 200, body: fitLoadedSessionResponse(response) };
-    } catch {
+    } catch (error) {
+      if (isAcpSessionInUseError(error)) {
+        return { status: 409, body: { error: 'session_in_use' } };
+      }
       return { status: 503, body: { error: 'temporarily_unavailable' } };
     } finally {
       this.loading = false;
@@ -1353,6 +1360,7 @@ export class BridgeService {
         body.text,
         body.modelId,
         body.autoApprove,
+        now + PROMPT_DISPATCH_BUDGET_MS,
       );
       const continuedSessionId = result?.continuedSessionId;
       return {

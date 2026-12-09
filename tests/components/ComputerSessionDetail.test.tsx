@@ -28,6 +28,7 @@ let mockQueryClient: QueryClient;
 let mockSessionWorkspaceName: string | undefined = 'DevinX';
 let mockComputerName = 'My Mac';
 let mockCanPrompt = true;
+let mockHistoryError: ComputerBridgeError | null = null;
 let mockSessionMessages: MockHistoryMessage[] = [];
 let mockRouteParameters: { started?: string; continuing?: string } = {};
 let mockPromptError: Error | null = null;
@@ -142,10 +143,10 @@ jest.mock('../../src/api/bridge/queries', () => ({
     const [data, setData] = mockReact.useState(mockCreateSessionDetailData);
     mockSetSessionDetail = setData;
     return {
-      data,
+      data: mockHistoryError ? undefined : data,
       isLoading: false,
       isRefetching: false,
-      error: null,
+      error: mockHistoryError,
       refetch: mockRefetch,
     };
   },
@@ -258,6 +259,7 @@ describe('Computer session detail', () => {
     mockSessionWorkspaceName = 'DevinX';
     mockComputerName = 'My Mac';
     mockCanPrompt = true;
+    mockHistoryError = null;
     mockSessionMessages = [
       { sequence: 1, source: 'user', text: 'Do the tasks.' },
       { sequence: 2, source: 'devin', text: 'Ready.' },
@@ -618,6 +620,15 @@ describe('Computer session detail', () => {
     expect(promptErrorMessage(new ComputerBridgeError('Revoked', 'authorization_failed'))).toBe(
       'This iPhone is no longer authorized. Re-pair this local device in Settings.',
     );
+  });
+
+  it('tells the user to close the session in Devin Desktop when history is locked', () => {
+    mockHistoryError = new ComputerBridgeError('Locked', 'session_in_use');
+    const screen = render(<ComputerSessionDetailScreen />);
+
+    expect(screen.getByText(
+      'This session is open in Devin Desktop or another Devin client. Close it there, then try again.',
+    )).toBeTruthy();
   });
 
   it('renders no activity groups for a Connector without activityTimeline', () => {

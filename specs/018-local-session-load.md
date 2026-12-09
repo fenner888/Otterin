@@ -38,7 +38,7 @@ No raw ACP session ID, message ID, full path, additional directory, MCP value, `
 - the final serialized response is reduced from the oldest messages until it fits below 192 KiB, leaving headroom under the 256 KiB pinned transport limit; and
 - truncation is disclosed with a boolean flag.
 
-Malformed JSON-RPC, invalid notification/session association, oversized messages, unexpected agent requests, capability absence, timeouts, registry misses, and adapter errors fail closed. Public transport responses remain `not_found`, `invalid_request`, `busy`, or `temporarily_unavailable`; private values and raw errors are never returned or logged.
+Malformed JSON-RPC, invalid notification/session association, oversized messages, unexpected agent requests, capability absence, timeouts, registry misses, and adapter errors fail closed. Public transport responses are `not_found`, `invalid_request`, `busy`, or `temporarily_unavailable`. When ACP cannot load a session because another Devin client owns it, return HTTP 409 with `session_in_use`. Private values and raw errors are never returned or logged.
 
 ## Mobile boundary
 

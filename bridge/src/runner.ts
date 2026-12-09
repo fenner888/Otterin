@@ -6,6 +6,7 @@ import { z } from 'zod';
 import {
   AcpAutoApproveUnavailableError,
   AcpBusyError,
+  AcpPromptDeadlineExceededError,
   AcpSessionClient,
   defaultActivityLabel,
   isAcpSessionInUseError,
@@ -119,6 +120,7 @@ export interface AcpSessionLifecycle extends SessionDiscoveryAdapter {
     text: string,
     modelId?: string,
     autoApprove?: boolean,
+    dispatchBefore?: number,
   ): Promise<string>;
   isSessionCreateSupported?(): boolean;
   listModelCatalog?(forceRefresh?: boolean): Promise<AcpModelCatalog>;
@@ -555,6 +557,7 @@ export class RecoverableSessionDiscoveryAdapter implements SessionDiscoveryAdapt
     text: string,
     modelId?: string,
     autoApprove?: boolean,
+    dispatchBefore?: number,
   ): ReturnType<SessionDiscoveryAdapter['promptSession']> {
     await this.ensureSessionListed(sessionId);
     if (!this.acpLoadedSessionIds.has(sessionId)) {
@@ -577,15 +580,16 @@ export class RecoverableSessionDiscoveryAdapter implements SessionDiscoveryAdapt
           if (history.sessionId !== sessionId || history.messages.length === 0) throw error;
           const context = continuationContext(history.messages, history.truncated);
           continuedSessionId =
-            autoApprove !== undefined
-              ? await createContinuation.call(current, history.cwd, context, text, modelId, autoApprove)
+            dispatchBefore !== undefined || autoApprove !== undefined
+              ? await createContinuation.call(current, history.cwd, context, text, modelId, autoApprove, dispatchBefore)
               : modelId
                 ? await createContinuation.call(current, history.cwd, context, text, modelId)
                 : await createContinuation.call(current, history.cwd, context, text);
         } catch (continuationError) {
           if (
             continuationError instanceof AcpBusyError ||
-            continuationError instanceof AcpAutoApproveUnavailableError
+            continuationError instanceof AcpAutoApproveUnavailableError ||
+            continuationError instanceof AcpPromptDeadlineExceededError
           ) {
             throw continuationError;
           }
@@ -596,17 +600,21 @@ export class RecoverableSessionDiscoveryAdapter implements SessionDiscoveryAdapt
         return { continuedSessionId };
       }
     }
+    const current = this.current;
+    let sessionStillLoaded = false;
     try {
-      return autoApprove !== undefined
-        ? await this.current.promptSession(sessionId, text, modelId, autoApprove)
+      return dispatchBefore !== undefined || autoApprove !== undefined
+        ? await current.promptSession(sessionId, text, modelId, autoApprove, dispatchBefore)
         : modelId
-          ? await this.current.promptSession(sessionId, text, modelId)
-          : await this.current.promptSession(sessionId, text);
+          ? await current.promptSession(sessionId, text, modelId)
+          : await current.promptSession(sessionId, text);
+    } catch (error) {
+      sessionStillLoaded =
+        error instanceof AcpPromptDeadlineExceededError && error.sessionStillLoaded;
+      throw error;
     } finally {
       // AcpSessionClient releases the lock when this accepted prompt finishes.
-      // Force a fresh load before every later prompt instead of retaining a
-      // stale cross-process ownership marker.
-      this.acpLoadedSessionIds.delete(sessionId);
+      if (!sessionStillLoaded && current === this.current) this.acpLoadedSessionIds.delete(sessionId);
     }
   }
 
