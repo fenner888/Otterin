@@ -14,6 +14,7 @@ import {
   parseDevinCliModelCatalog,
   safeAcpChildEnvironment,
 } from '../../bridge/src/acp';
+import { RecoverableSessionDiscoveryAdapter } from '../../bridge/src/runner';
 
 describe('ACP session client', () => {
   const temporaryDirectories: string[] = [];
@@ -945,8 +946,10 @@ if (request.method === 'initialize') {
     }
   });
 
-  it.each(['prompt', 'continuation'])('does not dispatch a %s after slow ACP preparation', async (flow) => {
+  it.each(['prompt', 'continuation', 'legacy prompt'])('does not dispatch a %s after slow ACP preparation', async (flow) => {
+    const legacy = flow === 'legacy prompt';
     const executablePath = fakeCli(`
+const legacy = ${legacy};
 const reply = (result) =>
   process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\\n');
 if (request.method === 'initialize') {
@@ -955,29 +958,38 @@ if (request.method === 'initialize') {
     agentCapabilities: {
       loadSession: true,
       promptCapabilities: { embeddedContext: true },
-      sessionCapabilities: { list: {}, close: {} },
+      sessionCapabilities: { list: {}, ...(legacy ? {} : { close: {} }) },
     },
   });
 } else if (request.method === 'session/list') {
-  reply({ sessions: [{ sessionId: 'slow-session', cwd: '/tmp/project' }] });
+  reply({
+    sessions: [{ sessionId: 'slow-session', cwd: '/tmp/project' }],
+    nextCursor: globalThis.retried ? 'retry-received' : undefined,
+  });
 } else if (request.method === 'session/load') {
+  if (legacy && globalThis.loaded) process.exit(21);
+  globalThis.loaded = true;
   setTimeout(() => reply(null), 70);
 } else if (request.method === 'session/new') {
   setTimeout(() => reply({ sessionId: 'slow-continuation' }), 70);
 } else if (request.method === 'session/close') {
+  if (legacy) process.exit(22);
   reply({});
 } else if (request.method === 'session/prompt') {
-  process.exit(23);
+  if (!legacy || request.params.prompt[0]?.text !== 'Retry.') process.exit(23);
+  globalThis.retried = true;
+  reply({ stopReason: 'end_turn' });
 }`);
     const client = new AcpSessionClient({ executablePath, requestTimeoutMs: 1_000 });
+    const sessions = new RecoverableSessionDiscoveryAdapter();
+    sessions.replace(client);
     try {
       await client.start();
-      await client.listSessions();
+      await sessions.listSessions();
       const dispatchBefore = Date.now() + 30;
-      if (flow === 'prompt') {
-        await client.loadSession('slow-session');
+      if (flow !== 'continuation') {
         await expect(
-          client.promptSession('slow-session', 'Continue.', undefined, undefined, dispatchBefore),
+          sessions.promptSession('slow-session', 'Continue.', undefined, undefined, dispatchBefore),
         ).rejects.toThrow('ACP prompt preparation exceeded the request deadline');
       } else {
         await expect(
@@ -987,6 +999,10 @@ if (request.method === 'initialize') {
       await expect(client.listSessions()).resolves.toMatchObject({
         sessions: [{ sessionId: 'slow-session' }],
       });
+      if (legacy) {
+        await expect(sessions.promptSession('slow-session', 'Retry.')).resolves.toBeUndefined();
+        await expect(client.listSessions()).resolves.toMatchObject({ nextCursor: 'retry-received' });
+      }
     } finally {
       await client.stop();
     }

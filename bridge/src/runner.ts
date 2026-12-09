@@ -600,17 +600,21 @@ export class RecoverableSessionDiscoveryAdapter implements SessionDiscoveryAdapt
         return { continuedSessionId };
       }
     }
+    const current = this.current;
+    let sessionStillLoaded = false;
     try {
       return dispatchBefore !== undefined || autoApprove !== undefined
-        ? await this.current.promptSession(sessionId, text, modelId, autoApprove, dispatchBefore)
+        ? await current.promptSession(sessionId, text, modelId, autoApprove, dispatchBefore)
         : modelId
-          ? await this.current.promptSession(sessionId, text, modelId)
-          : await this.current.promptSession(sessionId, text);
+          ? await current.promptSession(sessionId, text, modelId)
+          : await current.promptSession(sessionId, text);
+    } catch (error) {
+      sessionStillLoaded =
+        error instanceof AcpPromptDeadlineExceededError && error.sessionStillLoaded;
+      throw error;
     } finally {
       // AcpSessionClient releases the lock when this accepted prompt finishes.
-      // Force a fresh load before every later prompt instead of retaining a
-      // stale cross-process ownership marker.
-      this.acpLoadedSessionIds.delete(sessionId);
+      if (!sessionStillLoaded && current === this.current) this.acpLoadedSessionIds.delete(sessionId);
     }
   }
 

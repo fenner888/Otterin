@@ -779,7 +779,7 @@ export class AcpBusyError extends Error {
 }
 
 export class AcpPromptDeadlineExceededError extends Error {
-  constructor() {
+  constructor(readonly sessionStillLoaded: boolean) {
     super('ACP prompt preparation exceeded the request deadline');
     this.name = 'AcpPromptDeadlineExceededError';
   }
@@ -1736,7 +1736,7 @@ export class AcpSessionClient {
     try {
       this.startPrompt(sessionId, [{ type: 'text', text }], dispatchBefore);
     } catch (error) {
-      if (error instanceof AcpPromptDeadlineExceededError) {
+      if (error instanceof AcpPromptDeadlineExceededError && !error.sessionStillLoaded) {
         this.releaseSessionOwnership(sessionId).catch(() => {});
       }
       throw error;
@@ -1808,7 +1808,10 @@ export class AcpSessionClient {
       );
       return created.sessionId;
     } catch (error) {
-      if (createdSessionId !== undefined) {
+      if (
+        createdSessionId !== undefined &&
+        !(error instanceof AcpPromptDeadlineExceededError && error.sessionStillLoaded)
+      ) {
         await this.releaseSessionOwnership(createdSessionId).catch(() => {});
       }
       throw error;
@@ -2001,7 +2004,7 @@ export class AcpSessionClient {
 
   private startPrompt(sessionId: string, prompt: unknown[], dispatchBefore?: number): void {
     if (dispatchBefore !== undefined && Date.now() >= dispatchBefore) {
-      throw new AcpPromptDeadlineExceededError();
+      throw new AcpPromptDeadlineExceededError(!this.canCloseSessions);
     }
     if (
       this.activeLoad ||
