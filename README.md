@@ -23,7 +23,7 @@
 <p align="center">
   <a href="https://github.com/fenner888/Otterin/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/fenner888/Otterin/actions/workflows/ci.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
-  <a href="https://testflight.apple.com/join/KBD25apN"><img alt="TestFlight Build 89" src="https://img.shields.io/badge/TestFlight-0.1.0%20(89)-0D96F6?logo=apple"></a>
+  <a href="https://testflight.apple.com/join/KBD25apN"><img alt="TestFlight Build 98" src="https://img.shields.io/badge/TestFlight-0.1.0%20(98)-0D96F6?logo=apple"></a>
 </p>
 
 > [!IMPORTANT]
@@ -34,12 +34,12 @@
 
 ## Release status
 
-| Product                          | Current release     | Availability                                                                                      |
-| -------------------------------- | ------------------- | ------------------------------------------------------------------------------------------------- |
-| **Otterin for iPhone**           | `0.1.0 (82)`        | Testing in Team (Expo) and [Otterin Early Access](https://testflight.apple.com/join/KBD25apN)       |
-| **Public App Store version**     | `1.0`               | Submitted to Apple and waiting for App Review · manual release after approval                     |
-| **Otterin Connector for macOS**  | `0.1.22`            | [Signed and notarized Apple-silicon release](https://github.com/fenner888/Otterin/releases/latest) |
-| **Otterin Connector for Windows** | `0.1.9.0` in certification; `0.1.10.0` next update | Windows 11 x64 compatibility update submitted to Microsoft; 0.1.10.0 shows Otterin Connector as the installed app name |
+| Product                           | Current release | Availability                                                                                                      |
+| --------------------------------- | --------------- | ----------------------------------------------------------------------------------------------------------------- |
+| **Otterin for iPhone**            | `0.1.0 (98)`    | Testing in Team (Expo) and [Otterin Early Access](https://testflight.apple.com/join/KBD25apN)                     |
+| **Public App Store version**      | `1.0`           | Submitted to Apple and waiting for App Review · manual release after approval                                     |
+| **Otterin Connector for macOS**   | `0.1.23`        | [Signed and notarized Apple-silicon release](https://github.com/fenner888/Otterin/releases/tag/connector-v0.1.23) |
+| **Otterin Connector for Windows** | `0.1.13.0`      | [Microsoft Store](https://apps.microsoft.com/detail/9N52Z3FVMFH8) · Windows 11 x64 public test track              |
 
 TestFlight access does not include a Devin account or shared Devin data. Each tester pairs a computer
 they control that runs their own Devin for Terminal.
@@ -81,7 +81,7 @@ Otterin operates no relay for Local session traffic.
 
 1. Install Apple's [TestFlight](https://apps.apple.com/app/testflight/id899247664) app.
 2. Open the [Otterin Early Access link](https://testflight.apple.com/join/KBD25apN).
-3. Install Build `0.1.0 (79)` and complete the in-app onboarding.
+3. Install Otterin from TestFlight and complete the in-app onboarding.
 4. Pair your computer with Otterin Connector as described below.
 
 ## Install Otterin Connector
@@ -202,9 +202,9 @@ iPhone's Connector grants.
   server passwords are outside the Connector grant model.
 - Personal profile/OAuth settings, plan and invoice management, organization administration, and
   unsupported Web-only mutations remain owned by Devin Web.
-- The initial mobile release is iPhone-only. Android and iPad are not supported. Connector `0.1.7`
-  supports Apple-silicon Macs. Windows 11 x64 is an active release implementation whose public
-  download activates only after its signature and physical compatibility gates pass; Linux and
+- The initial mobile release is iPhone-only. Android and iPad are not supported. Connector
+  supports Apple-silicon Macs. Windows 11 x64 remains on the
+  [public test track](#windows-11-x64-public-test-track), not a completed support claim. Linux and
   Intel Mac packages remain unavailable.
 
 The Local-only product decision is in
