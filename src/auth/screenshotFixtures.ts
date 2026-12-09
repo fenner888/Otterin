@@ -649,7 +649,7 @@ export function createScreenshotFixtureData(now = Date.now()) {
       messageTimestamps: true,
       grants: { viewSessions: true, sendPrompts: true, startSessions: true },
     },
-    version: { version: '0.1.23' },
+    version: { version: '0.1.24' },
     platform: { platform: 'macos' },
     createOptions: {
       workspaces,
