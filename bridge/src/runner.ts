@@ -114,14 +114,6 @@ export interface BridgeListenerLifecycle {
 export interface AcpSessionLifecycle extends SessionDiscoveryAdapter {
   start(): Promise<void>;
   stop(): Promise<void>;
-  createContinuation?(
-    cwd: string,
-    context: string,
-    text: string,
-    modelId?: string,
-    autoApprove?: boolean,
-    dispatchBefore?: number,
-  ): Promise<string>;
   isSessionCreateSupported?(): boolean;
   listModelCatalog?(forceRefresh?: boolean): Promise<AcpModelCatalog>;
   createSession?(
@@ -579,12 +571,9 @@ export class RecoverableSessionDiscoveryAdapter implements SessionDiscoveryAdapt
           const history = await this.history.loadSession(sessionId);
           if (history.sessionId !== sessionId || history.messages.length === 0) throw error;
           const context = continuationContext(history.messages, history.truncated);
-          continuedSessionId =
-            dispatchBefore !== undefined || autoApprove !== undefined
-              ? await createContinuation.call(current, history.cwd, context, text, modelId, autoApprove, dispatchBefore)
-              : modelId
-                ? await createContinuation.call(current, history.cwd, context, text, modelId)
-                : await createContinuation.call(current, history.cwd, context, text);
+          continuedSessionId = await createContinuation.call(
+            current, history.cwd, context, text, modelId, autoApprove, dispatchBefore, sessionId,
+          );
         } catch (continuationError) {
           if (
             continuationError instanceof AcpBusyError ||

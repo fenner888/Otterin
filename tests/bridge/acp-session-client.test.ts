@@ -1008,6 +1008,91 @@ if (request.method === 'initialize') {
     }
   });
 
+  it('reuses an expired locked-session continuation on an agent without session/close', async () => {
+    const executablePath = fakeCli(`
+const send = (body) =>
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, ...body }) + '\\n');
+const reply = (result) => send({ result });
+const configOptions = () => [{
+  id: 'model', name: 'Model', category: 'model', type: 'select',
+  currentValue: globalThis.model,
+  options: [{ value: 'default', name: 'Default' }, { value: 'other', name: 'Other' }],
+}];
+if (request.method === 'initialize') {
+  reply({
+    protocolVersion: 1,
+    agentCapabilities: {
+      loadSession: true,
+      promptCapabilities: { embeddedContext: true },
+      sessionCapabilities: { list: {} },
+    },
+  });
+} else if (request.method === 'session/list') {
+  reply({
+    sessions: [{ sessionId: 'locked-original', cwd: '/tmp/project' }],
+    nextCursor: globalThis.retried ? 'retry-received' : undefined,
+  });
+} else if (request.method === 'session/load') {
+  if (request.params.sessionId !== 'locked-original') process.exit(21);
+  send({ error: { code: -32015, message: 'session_locked' } });
+} else if (request.method === 'session/new') {
+  if (globalThis.created) process.exit(22);
+  globalThis.created = true;
+  globalThis.model = 'default';
+  globalThis.mode = 'ask';
+  setTimeout(() => reply({
+    sessionId: 'retained-continuation',
+    configOptions: configOptions(),
+    modes: {
+      currentModeId: 'ask',
+      availableModes: [{ id: 'ask', name: 'Ask' }, { id: 'bypass', name: 'Bypass' }],
+    },
+  }), 75);
+} else if (request.method === 'session/set_config_option') {
+  globalThis.model = request.params.value;
+  reply({ configOptions: configOptions() });
+} else if (request.method === 'session/set_mode') {
+  globalThis.mode = request.params.modeId;
+  reply({});
+} else if (request.method === 'session/prompt') {
+  const { sessionId, prompt } = request.params;
+  if (sessionId !== 'retained-continuation' || prompt[0]?.resource?.text?.includes('Original history') !== true ||
+      prompt[1]?.text !== 'Retry.' || globalThis.mode !== 'ask' || globalThis.model !== 'default') process.exit(23);
+  globalThis.retried = true;
+  reply({ stopReason: 'end_turn' });
+} else if (request.method === 'session/close') {
+  process.exit(24);
+}`);
+    const client = new AcpSessionClient({ executablePath, requestTimeoutMs: 1_000 });
+    const sessions = new RecoverableSessionDiscoveryAdapter();
+    sessions.replace(client);
+    sessions.setHistory({
+      start: async () => {},
+      stop: async () => {},
+      isSessionLoadSupported: () => true,
+      loadSession: async (sessionId) => ({
+        sessionId,
+        cwd: '/tmp/project',
+        messages: [{ source: 'devin', text: 'Original history' }],
+        truncated: false,
+      }),
+    });
+
+    try {
+      await client.start();
+      await sessions.listSessions();
+      await expect(
+        sessions.promptSession('locked-original', 'Expired.', 'other', true, Date.now() + 30),
+      ).rejects.toThrow('ACP prompt preparation exceeded the request deadline');
+      await expect(sessions.promptSession('locked-original', 'Retry.')).resolves.toEqual({
+        continuedSessionId: 'retained-continuation',
+      });
+      await expect(client.listSessions()).resolves.toMatchObject({ nextCursor: 'retry-received' });
+    } finally {
+      await client.stop();
+    }
+  });
+
   it('uses session close after a prompt when the agent advertises it', async () => {
     const executablePath = fakeCli(`
 if (request.method === 'initialize') {

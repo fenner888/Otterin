@@ -615,6 +615,7 @@ describe('authenticated Desktop Bridge service', () => {
           undefined,
           undefined,
           NOW + 15_000,
+          adapter.loaded.sessionId,
         );
       }
 
