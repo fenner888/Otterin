@@ -945,6 +945,53 @@ if (request.method === 'initialize') {
     }
   });
 
+  it.each(['prompt', 'continuation'])('does not dispatch a %s after slow ACP preparation', async (flow) => {
+    const executablePath = fakeCli(`
+const reply = (result) =>
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\\n');
+if (request.method === 'initialize') {
+  reply({
+    protocolVersion: 1,
+    agentCapabilities: {
+      loadSession: true,
+      promptCapabilities: { embeddedContext: true },
+      sessionCapabilities: { list: {}, close: {} },
+    },
+  });
+} else if (request.method === 'session/list') {
+  reply({ sessions: [{ sessionId: 'slow-session', cwd: '/tmp/project' }] });
+} else if (request.method === 'session/load') {
+  setTimeout(() => reply(null), 70);
+} else if (request.method === 'session/new') {
+  setTimeout(() => reply({ sessionId: 'slow-continuation' }), 70);
+} else if (request.method === 'session/close') {
+  reply({});
+} else if (request.method === 'session/prompt') {
+  process.exit(23);
+}`);
+    const client = new AcpSessionClient({ executablePath, requestTimeoutMs: 1_000 });
+    try {
+      await client.start();
+      await client.listSessions();
+      const dispatchBefore = Date.now() + 30;
+      if (flow === 'prompt') {
+        await client.loadSession('slow-session');
+        await expect(
+          client.promptSession('slow-session', 'Continue.', undefined, undefined, dispatchBefore),
+        ).rejects.toThrow('ACP prompt preparation exceeded the request deadline');
+      } else {
+        await expect(
+          client.createContinuation('/tmp/project', 'History', 'Continue.', undefined, undefined, dispatchBefore),
+        ).rejects.toThrow('ACP prompt preparation exceeded the request deadline');
+      }
+      await expect(client.listSessions()).resolves.toMatchObject({
+        sessions: [{ sessionId: 'slow-session' }],
+      });
+    } finally {
+      await client.stop();
+    }
+  });
+
   it('uses session close after a prompt when the agent advertises it', async () => {
     const executablePath = fakeCli(`
 if (request.method === 'initialize') {

@@ -612,6 +612,9 @@ describe('authenticated Desktop Bridge service', () => {
           adapter.loaded.cwd,
           expect.stringContaining('## Devin\n\nThe review is complete.'),
           body.text,
+          undefined,
+          undefined,
+          NOW + 15_000,
         );
       }
 

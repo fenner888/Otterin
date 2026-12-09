@@ -17,7 +17,8 @@ import { utf8Tail } from './text';
 
 const ACP_PROTOCOL_VERSION = 1 as const;
 
-const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+const DEFAULT_REQUEST_TIMEOUT_MS = 5_000;
+const DEFAULT_STARTUP_TIMEOUT_MS = 30_000;
 const DEFAULT_PROMPT_TIMEOUT_MS = 30 * 60_000;
 const DEFAULT_PERMISSION_TIMEOUT_MS = 10 * 60_000;
 const MAX_JSON_RPC_BYTES = 1024 * 1024;
@@ -777,6 +778,13 @@ export class AcpBusyError extends Error {
   }
 }
 
+export class AcpPromptDeadlineExceededError extends Error {
+  constructor() {
+    super('ACP prompt preparation exceeded the request deadline');
+    this.name = 'AcpPromptDeadlineExceededError';
+  }
+}
+
 export class AcpAutoApproveUnavailableError extends Error {
   constructor() {
     super('ACP bypass mode is unavailable');
@@ -1239,6 +1247,7 @@ function messageBytes(message: AcpHistoryMessage): number {
 
 export class AcpSessionClient {
   private readonly options: z.infer<typeof acpClientOptionsSchema>;
+  private readonly startupTimeoutMs: number;
   private child: ChildProcessWithoutNullStreams | null = null;
   private buffer = '';
   private decoder = new StringDecoder('utf8');
@@ -1269,6 +1278,7 @@ export class AcpSessionClient {
 
   constructor(options: AcpClientOptions) {
     this.options = acpClientOptionsSchema.parse(options);
+    this.startupTimeoutMs = options.requestTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS;
   }
 
   async start(): Promise<void> {
@@ -1321,6 +1331,7 @@ export class AcpSessionClient {
         },
         initializeResultSchema,
         'initialization',
+        { timeoutMs: this.startupTimeoutMs },
       );
       if (initialization.authMethods?.some(({ id }) => id === 'devin-browser')) {
         await this.request(
@@ -1328,6 +1339,7 @@ export class AcpSessionClient {
           { methodId: 'devin-browser' },
           authenticateResultSchema,
           'authentication',
+          { timeoutMs: this.startupTimeoutMs },
         );
       }
       this.canListSessions = supportsSessionList(initialization.agentCapabilities);
@@ -1710,6 +1722,7 @@ export class AcpSessionClient {
     textInput: unknown,
     modelInput?: unknown,
     autoApprove?: boolean,
+    dispatchBefore?: number,
   ): Promise<void> {
     if (!this.child) throw new Error('ACP client is not started');
     const sessionId = sessionIdSchema.parse(sessionIdInput);
@@ -1720,7 +1733,14 @@ export class AcpSessionClient {
     }
     if (modelInput !== undefined) await this.selectSessionModel(sessionId, modelInput);
     if (autoApprove !== undefined) await this.applyAutoApprove(sessionId, autoApprove);
-    this.startPrompt(sessionId, [{ type: 'text', text }]);
+    try {
+      this.startPrompt(sessionId, [{ type: 'text', text }], dispatchBefore);
+    } catch (error) {
+      if (error instanceof AcpPromptDeadlineExceededError) {
+        this.releaseSessionOwnership(sessionId).catch(() => {});
+      }
+      throw error;
+    }
   }
 
   async createContinuation(
@@ -1729,6 +1749,7 @@ export class AcpSessionClient {
     textInput: unknown,
     modelInput?: unknown,
     autoApprove?: boolean,
+    dispatchBefore?: number,
   ): Promise<string> {
     if (!this.child) throw new Error('ACP client is not started');
     if (!this.canEmbedContext) throw new Error('ACP agent does not support embedded context');
@@ -1770,17 +1791,21 @@ export class AcpSessionClient {
       if (autoApprove !== undefined) {
         await this.applyAutoApprove(created.sessionId, autoApprove);
       }
-      this.startPrompt(created.sessionId, [
-        {
-          type: 'resource',
-          resource: {
-            uri: 'devinx://continuation/history.md',
-            mimeType: 'text/markdown',
-            text: context,
+      this.startPrompt(
+        created.sessionId,
+        [
+          {
+            type: 'resource',
+            resource: {
+              uri: 'devinx://continuation/history.md',
+              mimeType: 'text/markdown',
+              text: context,
+            },
           },
-        },
-        { type: 'text', text },
-      ]);
+          { type: 'text', text },
+        ],
+        dispatchBefore,
+      );
       return created.sessionId;
     } catch (error) {
       if (createdSessionId !== undefined) {
@@ -1974,7 +1999,10 @@ export class AcpSessionClient {
     );
   }
 
-  private startPrompt(sessionId: string, prompt: unknown[]): void {
+  private startPrompt(sessionId: string, prompt: unknown[], dispatchBefore?: number): void {
+    if (dispatchBefore !== undefined && Date.now() >= dispatchBefore) {
+      throw new AcpPromptDeadlineExceededError();
+    }
     if (
       this.activeLoad ||
       this.activePromptSessionId ||
