@@ -186,7 +186,7 @@ describe('authenticated mobile Computer Bridge client', () => {
     });
   });
 
-  it('refreshes sessions when content access is granted after pairing', async () => {
+  it.each(['macos', 'windows'] as const)('refreshes sessions when content access is granted after pairing on %s', async (platform) => {
     const keys = generateKeyPairSync('ed25519');
     const publicKeySpki = keys.publicKey
       .export({ format: 'der', type: 'spki' })
@@ -206,7 +206,7 @@ describe('authenticated mobile Computer Bridge client', () => {
     }));
     const service = new BridgeService({
       bridgeId: BRIDGE_ID,
-      platform: 'windows',
+      platform,
       devices: {
         get: (deviceId) =>
           deviceId === DEVICE_ID
@@ -377,6 +377,18 @@ describe('authenticated mobile Computer Bridge client', () => {
 
     await expect(
       promptComputerSession(BRIDGE_ID, `local_${'P'.repeat(43)}`, 'Continue.'),
+    ).rejects.toMatchObject({ code: 'session_in_use' });
+    expect(mockPostPinnedBridgeJson).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a session lock without retrying the history request', async () => {
+    mockPostPinnedBridgeJson.mockResolvedValueOnce({
+      status: 409,
+      body: { error: 'session_in_use' },
+    });
+
+    await expect(
+      loadComputerSession(BRIDGE_ID, `local_${'P'.repeat(43)}`),
     ).rejects.toMatchObject({ code: 'session_in_use' });
     expect(mockPostPinnedBridgeJson).toHaveBeenCalledTimes(1);
   });

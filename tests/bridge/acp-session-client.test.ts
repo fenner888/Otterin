@@ -327,6 +327,64 @@ if (request.method === 'initialize') {
     }
   });
 
+  it.each([
+    ['advertised', [{ id: 'devin-browser', name: 'Devin' }], true],
+    ['unadvertised', [{ id: 'other-method' }], false],
+    ['absent', undefined, false],
+  ] as const)('authenticates only with the %s browser method before session requests', async (_case, authMethods, shouldAuthenticate) => {
+    const executablePath = fakeCli(`
+const reply = (result) =>
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\\n');
+if (request.method === 'initialize') {
+  reply({
+    protocolVersion: 1,
+    agentCapabilities: { loadSession: true, sessionCapabilities: { list: {} } },
+    authMethods: ${JSON.stringify(authMethods)}
+  });
+} else if (request.method === 'authenticate') {
+  if (!${shouldAuthenticate} || JSON.stringify(request.params) !== '{"methodId":"devin-browser"}') {
+    process.exit(3);
+  }
+  process.authenticated = true;
+  reply({});
+} else {
+  if (Boolean(process.authenticated) !== ${shouldAuthenticate}) process.exit(4);
+  if (request.method === 'session/list') {
+    reply({ sessions: [{ sessionId: 'session-auth', cwd: '/tmp/project' }] });
+  } else if (request.method === 'session/load') {
+    reply(null);
+  }
+}`);
+    const client = new AcpSessionClient({ executablePath, requestTimeoutMs: 1_000 });
+
+    try {
+      await client.start();
+      await client.listSessions();
+      await expect(client.loadSession('session-auth')).resolves.toMatchObject({
+        sessionId: 'session-auth',
+      });
+    } finally {
+      await client.stop();
+    }
+  });
+
+  it('allows initialization to run past the previous five-second default', async () => {
+    const executablePath = fakeCli(`
+if (request.method === 'initialize') {
+  setTimeout(() => process.stdout.write(JSON.stringify({
+    jsonrpc: '2.0', id: request.id,
+    result: { protocolVersion: 1, agentCapabilities: {} }
+  }) + '\\n'), 5_100);
+}`);
+    const client = new AcpSessionClient({ executablePath });
+
+    try {
+      await expect(client.start()).resolves.toBeUndefined();
+    } finally {
+      await client.stop();
+    }
+  }, 10_000);
+
   it('never sends session/list when the capability is absent', async () => {
     const executablePath = fakeCli(`
 if (request.method === 'initialize') {
@@ -1483,9 +1541,14 @@ if (request.method === 'initialize') {
     }
   });
 
-  it.each([-32600, -32015])(
-    'classifies session ownership error %i without exposing text',
-    async (code) => {
+  it.each([
+    { code: -32600, message: "Session 'private-id' is already open in another process" },
+    { code: -32015, message: "Session 'private-id' is already open in another process" },
+    { code: -32015, message: 'session_locked: private-id' },
+    { code: -32015, message: 'private-id', data: { kind: 'session_locked' } },
+  ])(
+    'classifies session ownership error %# without exposing text',
+    async (rpcError) => {
       const executablePath = fakeCli(`
 if (request.method === 'initialize') {
   process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result: {
@@ -1497,9 +1560,9 @@ if (request.method === 'initialize') {
     sessions: [{ sessionId: 'session-locked', cwd: '/tmp/project' }]
   } }) + '\\n');
 } else if (request.method === 'session/load') {
-  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, error: {
-    code: ${code}, message: "Session 'private-id' is already open in another process"
-  } }) + '\\n');
+  process.stdout.write(JSON.stringify({
+    jsonrpc: '2.0', id: request.id, error: ${JSON.stringify(rpcError)}
+  }) + '\\n');
 }`);
       const client = new AcpSessionClient({ executablePath, requestTimeoutMs: 1_000 });
 

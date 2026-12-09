@@ -522,6 +522,19 @@ describe('authenticated Desktop Bridge service', () => {
     ).resolves.toEqual({ status: 404, body: { error: 'not_found' } });
   });
 
+  it('reports a session lock when history must be loaded through ACP', async () => {
+    const sessions = new RecoverableSessionDiscoveryAdapter();
+    sessions.replace(adapter);
+    adapter.loadFailure = new AcpOperationError('session_in_use', 'session load', -32015);
+    const bridge = service({ sessions });
+    const listed = await bridge.handle(envelope('session.list', {}), context());
+    const handle = (listed.body as { sessions: Array<{ id: string }> }).sessions[0]?.id;
+
+    await expect(
+      bridge.handle(envelope('session.load', { sessionId: handle }, ['session:content:read']), context()),
+    ).resolves.toEqual({ status: 409, body: { error: 'session_in_use' } });
+  });
+
   it('returns only an opaque handle when a locked session is continued', async () => {
     adapter.continuedSessionId = 'raw-private-continuation-id';
     const bridge = service();

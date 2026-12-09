@@ -723,7 +723,10 @@ function publicResponseError(
     if (method === 'session.cancel' && body.error === 'conflict') {
       return new ComputerBridgeError('The session is not running in the Connector.', 'conflict');
     }
-    if (method === 'session.prompt' && body.error === 'session_in_use') {
+    if (
+      (method === 'session.load' || method === 'session.prompt') &&
+      body.error === 'session_in_use'
+    ) {
       return new ComputerBridgeError('This session is open in another Devin client.', 'session_in_use');
     }
     return new ComputerBridgeError('Devin is finishing the previous turn.', 'busy');

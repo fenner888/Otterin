@@ -17,7 +17,7 @@ import { utf8Tail } from './text';
 
 const ACP_PROTOCOL_VERSION = 1 as const;
 
-const DEFAULT_REQUEST_TIMEOUT_MS = 5_000;
+const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_PROMPT_TIMEOUT_MS = 30 * 60_000;
 const DEFAULT_PERMISSION_TIMEOUT_MS = 10 * 60_000;
 const MAX_JSON_RPC_BYTES = 1024 * 1024;
@@ -96,6 +96,7 @@ const initializeResultSchema = z
   .object({
     protocolVersion: z.literal(ACP_PROTOCOL_VERSION),
     agentCapabilities: z.record(z.string(), z.unknown()),
+    authMethods: z.array(z.object({ id: z.string() }).passthrough()).nullish(),
     agentInfo: z
       .object({
         name: z.string().max(160).optional(),
@@ -106,7 +107,13 @@ const initializeResultSchema = z
   })
   .passthrough();
 
+const authenticateResultSchema = z.object({}).passthrough().nullable();
 const closeSessionResultSchema = z.object({}).passthrough();
+const sessionLockedErrorDataSchema = z.union([
+  z.literal('session_locked'),
+  z.object({ kind: z.literal('session_locked') }),
+  z.object({ code: z.literal('session_locked') }),
+]);
 
 const absolutePathSchema = z.string().min(1).max(4096).refine(isAbsolute, 'Path must be absolute');
 
@@ -1315,6 +1322,14 @@ export class AcpSessionClient {
         initializeResultSchema,
         'initialization',
       );
+      if (initialization.authMethods?.some(({ id }) => id === 'devin-browser')) {
+        await this.request(
+          'authenticate',
+          { methodId: 'devin-browser' },
+          authenticateResultSchema,
+          'authentication',
+        );
+      }
       this.canListSessions = supportsSessionList(initialization.agentCapabilities);
       this.canLoadSessions = supportsSessionLoad(initialization.agentCapabilities);
       this.canEmbedContext =
@@ -2334,12 +2349,20 @@ export class AcpSessionClient {
     this.pending.delete(message.id);
     clearTimeout(pending.timer);
     if (message.error) {
-      const kind: AcpOperationFailureKind =
+      const legacySessionInUse =
         (message.error.code === -32600 || message.error.code === -32015) &&
-        /already open in another process/i.test(message.error.message ?? '')
-          ? 'session_in_use'
-          : 'request_failed';
-      pending.reject(new AcpOperationError(kind, pending.operation, message.error.code));
+        /already open in another process/i.test(message.error.message ?? '');
+      const sessionLocked =
+        pending.operation === 'session load' &&
+        (/\bsession_locked\b/.test(message.error.message ?? '') ||
+          sessionLockedErrorDataSchema.safeParse(message.error.data).success);
+      pending.reject(
+        new AcpOperationError(
+          legacySessionInUse || sessionLocked ? 'session_in_use' : 'request_failed',
+          pending.operation,
+          message.error.code,
+        ),
+      );
       return;
     }
     const result = pending.schema.safeParse(message.result);

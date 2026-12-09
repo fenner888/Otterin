@@ -1123,7 +1123,10 @@ export class BridgeService {
         truncated: loaded.truncated,
       });
       return { status: 200, body: fitLoadedSessionResponse(response) };
-    } catch {
+    } catch (error) {
+      if (isAcpSessionInUseError(error)) {
+        return { status: 409, body: { error: 'session_in_use' } };
+      }
       return { status: 503, body: { error: 'temporarily_unavailable' } };
     } finally {
       this.loading = false;

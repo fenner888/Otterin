@@ -116,6 +116,9 @@ function publicErrorMessage(error: unknown): string {
   if (error.code === 'invalid_response') {
     return 'The paired local device returned an incompatible session history.';
   }
+  if (error.code === 'session_in_use') {
+    return 'This session is open in Devin Desktop or another Devin client. Close it there, then try again.';
+  }
   if (error.code === 'rate_limited') {
     return 'The paired local device is busy. Wait a moment and try again.';
   }
