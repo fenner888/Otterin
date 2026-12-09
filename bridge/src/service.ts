@@ -436,6 +436,7 @@ export interface SessionDiscoveryAdapter {
     modelId?: string,
     autoApprove?: boolean,
     dispatchBefore?: number,
+    sourceSessionId?: string,
   ): Promise<string>;
   releaseSessionOwnership?(sessionId: string): Promise<void>;
   isSessionCreateSupported?(): boolean;

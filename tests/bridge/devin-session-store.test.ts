@@ -620,6 +620,10 @@ windowsHistoryTest('reads the committed Windows WAL while another process holds 
         directory,
         expect.stringContaining('## Devin\n\nCommitted in WAL'),
         'Continue.',
+        undefined,
+        undefined,
+        undefined,
+        'windows-session',
       );
       await expect(Promise.all(['', '-wal'].map((suffix) => readFile(databasePath + suffix)))).resolves.toEqual(before);
       const junction = join(directory, 'redirected');

@@ -1261,6 +1261,7 @@ export class AcpSessionClient {
   private readonly listedSessions = new Map<string, CachedSessionMetadata>();
   private readonly loadedSessions = new Set<string>();
   private readonly ownershipReleases = new Map<string, 'closing' | 'deferred'>();
+  private readonly expiredContinuations = new Map<string, { sessionId: string; defaultModelId?: string }>();
   private readonly lastLoadedMessages = new Map<string, AcpHistoryMessage[]>();
   private readonly sessionModes = new Map<string, AcpSessionModeState>();
   private activeLoad: ReplayCollector | null = null;
@@ -1291,6 +1292,7 @@ export class AcpSessionClient {
     this.listedSessions.clear();
     this.loadedSessions.clear();
     this.ownershipReleases.clear();
+    this.expiredContinuations.clear();
     this.sessionModes.clear();
     this.activeLoad = null;
     this.activePromptSessionId = null;
@@ -1750,10 +1752,13 @@ export class AcpSessionClient {
     modelInput?: unknown,
     autoApprove?: boolean,
     dispatchBefore?: number,
+    sourceSessionIdInput?: unknown,
   ): Promise<string> {
-    if (!this.child) throw new Error('ACP client is not started');
+    const child = this.child;
+    if (!child) throw new Error('ACP client is not started');
     if (!this.canEmbedContext) throw new Error('ACP agent does not support embedded context');
     const cwd = absolutePathSchema.parse(cwdInput);
+    const sourceSessionId = sessionIdSchema.optional().parse(sourceSessionIdInput);
     const context = z
       .string()
       .min(1)
@@ -1764,35 +1769,53 @@ export class AcpSessionClient {
       throw new AcpBusyError();
     }
     this.creatingContinuation = true;
-    let createdSessionId: string | undefined;
+    const retained = sourceSessionId ? this.expiredContinuations.get(sourceSessionId) : undefined;
+    const reusable =
+      retained &&
+      this.loadedSessions.has(retained.sessionId) &&
+      this.listedSessions.get(retained.sessionId)?.cwd === cwd
+        ? retained
+        : undefined;
+    if (sourceSessionId && !reusable) this.expiredContinuations.delete(sourceSessionId);
+    let sessionId = reusable?.sessionId;
+    let defaultModelId = reusable?.defaultModelId;
     try {
-      const created = await this.request(
-        'session/new',
-        { cwd, mcpServers: [] },
-        newSessionResultSchema,
-        'session creation',
-      );
-      createdSessionId = created.sessionId;
-      this.loadedSessions.add(createdSessionId);
-      this.registerSessionModes(created.sessionId, created.modes);
-      if (this.listedSessions.size >= MAX_CACHED_SESSIONS) {
-        throw new Error('ACP listed session cache capacity reached');
-      }
-      this.listedSessions.set(created.sessionId, { cwd });
-      this.cacheLastLoadedMessages(created.sessionId, []);
-      const selector = parseAcpModelSelector(created.configOptions);
-      if (selector) {
-        this.modelCatalog = selector.catalog;
-        this.sessionModelSelectors.set(created.sessionId, selector);
+      if (sessionId === undefined) {
+        const created = await this.request(
+          'session/new',
+          { cwd, mcpServers: [] },
+          newSessionResultSchema,
+          'session creation',
+        );
+        sessionId = created.sessionId;
+        this.loadedSessions.add(sessionId);
+        this.registerSessionModes(sessionId, created.modes);
+        if (this.listedSessions.size >= MAX_CACHED_SESSIONS) {
+          throw new Error('ACP listed session cache capacity reached');
+        }
+        this.listedSessions.set(sessionId, { cwd });
+        this.cacheLastLoadedMessages(sessionId, []);
+        const selector = parseAcpModelSelector(created.configOptions);
+        if (selector) {
+          defaultModelId = selector.catalog.defaultModelId;
+          this.modelCatalog = selector.catalog;
+          this.sessionModelSelectors.set(sessionId, selector);
+        }
       }
       if (modelInput !== undefined) {
-        await this.selectSessionModel(created.sessionId, modelInput);
+        await this.selectSessionModel(sessionId, modelInput);
+      } else if (
+        reusable &&
+        defaultModelId !== undefined &&
+        this.sessionModelSelectors.get(sessionId)?.catalog.defaultModelId !== defaultModelId
+      ) {
+        await this.selectSessionModel(sessionId, defaultModelId);
       }
-      if (autoApprove !== undefined) {
-        await this.applyAutoApprove(created.sessionId, autoApprove);
+      if (autoApprove !== undefined || reusable) {
+        await this.applyAutoApprove(sessionId, autoApprove ?? false);
       }
       this.startPrompt(
-        created.sessionId,
+        sessionId,
         [
           {
             type: 'resource',
@@ -1806,13 +1829,15 @@ export class AcpSessionClient {
         ],
         dispatchBefore,
       );
-      return created.sessionId;
+      if (sourceSessionId) this.expiredContinuations.delete(sourceSessionId);
+      return sessionId;
     } catch (error) {
-      if (
-        createdSessionId !== undefined &&
-        !(error instanceof AcpPromptDeadlineExceededError && error.sessionStillLoaded)
-      ) {
-        await this.releaseSessionOwnership(createdSessionId).catch(() => {});
+      if (sessionId !== undefined && this.child === child) {
+        if (error instanceof AcpPromptDeadlineExceededError && error.sessionStillLoaded) {
+          if (sourceSessionId) this.expiredContinuations.set(sourceSessionId, { sessionId, defaultModelId });
+        } else if (!reusable) {
+          await this.releaseSessionOwnership(sessionId).catch(() => {});
+        }
       }
       throw error;
     } finally {
@@ -2106,6 +2131,7 @@ export class AcpSessionClient {
     this.listedSessions.clear();
     this.loadedSessions.clear();
     this.ownershipReleases.clear();
+    this.expiredContinuations.clear();
     this.sessionModes.clear();
     this.sessionModelSelectors.clear();
     this.lastLoadedMessages.clear();
@@ -2765,6 +2791,7 @@ export class AcpSessionClient {
     this.listedSessions.clear();
     this.loadedSessions.clear();
     this.ownershipReleases.clear();
+    this.expiredContinuations.clear();
     if (this.activeLoad) this.activeLoad.failed = true;
     this.activeLoad = null;
     this.activePromptSessionId = null;
@@ -2799,6 +2826,7 @@ export class AcpSessionClient {
     this.listedSessions.clear();
     this.loadedSessions.clear();
     this.ownershipReleases.clear();
+    this.expiredContinuations.clear();
     if (this.activeLoad) this.activeLoad.failed = true;
     this.activeLoad = null;
     this.activePromptSessionId = null;

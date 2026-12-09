@@ -411,6 +411,9 @@ describe('Desktop Bridge development runner', () => {
       expect.stringContaining('## User\n\nOriginal question'),
       'Continue.',
       'swe-1.7-high',
+      undefined,
+      undefined,
+      'session-locked',
     );
   });
 
